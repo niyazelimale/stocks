@@ -1,0 +1,16 @@
+{
+  "name": "x-cdp-stocks-mcp",
+  "version": "1.0.0",
+  "description": "Zero-dependency MCP server that pulls X/Twitter posts via the user's logged-in Chrome remote debugging session (CDP) and decodes stock market calls using the @rlnarayanan playbook.",
+  "type": "module",
+  "bin": {
+    "x-cdp-stocks-mcp": "./server.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
