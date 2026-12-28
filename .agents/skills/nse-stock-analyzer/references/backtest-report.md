@@ -1,114 +1,132 @@
-# NSE Stock Analyzer v2.2 — Reproducible 10-Year Backtest Report
+# NSE Stock Analyzer v2.4 — Survivorship-Free 10-Year Point-in-Time Backtest Report
+
+**Version Change (`v2.3 → v2.4`):** Eliminated survivorship bias by backtesting against bundled CC0 **Point-in-Time NSE index membership intervals (`2017–2026`)**, added complete historical NSE industry mappings, fixed Day-0 idle-cash accounting, switched primary Sharpe to **India's `Rf = 6.0%`** excess return, added **locked-circuit** and **delisting/halt** execution guards, added **`NIFTYBEES` overlay**, **`Nifty 50 TRI` proxy**, and **`32/68` matched-exposure passive** benchmarks, and restored **`Nifty 100`** as the recommended primary universe.
 
 **Window:** `2017-01-02 → 2026-12-28` (`9.98` years, `2015-11-02` warmup for full 200-DMA history)
-**Data:** Yahoo Finance `.NS` split/bonus/dividend-adjusted daily OHLC (`IST` timestamps) + official NSE index constituent CSVs
-**Loaded Universe:** `Nifty 50` **`50/50`** | `Nifty Next 50` **`49/50`** (`VAML` `< 260` bars) | `Nifty 100` **`99/100`** | `Midcap 150` **`147/149`** (`ICICIAMC`, `MEESHO` `< 260` bars) | `LargeMidcap 250` **`246/249`**
-**Default Friction:** **`30 bps/side`** (`60 bps` round-trip — covers Indian delivery STT `20 bps` RT + exchange/SEBI/stamp/DP charges + realistic open slippage)
+**Membership History:** [`nifty100-history-2017-2026.csv`](./nifty100-history-2017-2026.csv) (exact `50 / 50 / 100` cardinality across `2017–2026`, sourced from CC0 `aditya-jha/nse-historical-membership`)
+**OHLC Data:** Yahoo Finance `.NS` split/bonus/dividend-adjusted daily OHLC (`IST` timestamps)
+**Coverage:** `167 / 172` historical `Nifty 100` symbols (`4` merged/unavailable on Yahoo: `GSKCONS`, `HDFC`, `MINDTREE`, `PEL`; `1` `< 260` bars: `VAML`)
+**Default Friction:** **`30 bps/side`** (`60 bps` round-trip) | **Breakeven Floor:** **`+1.0%` armed at `+6.0%`** | **Sharpe `Rf`:** **`6.0%` p.a.**
 
 ## Reproduction Command
 
 ```bash
 python3 -B .agents/skills/nse-stock-analyzer/scripts/backtest_10y.py \
   --slippage-bps 30 --start-date 2017-01-01 --split-date 2023-01-01 --capital 500000 \
-  --out-json /tmp/backtest_10y_v22.json
+  --out-json /tmp/backtest_10y_v24.json
 ```
 
 ---
 
-## Table 1 — Strategy Evolution (`LargeMidcap 250`, `2017–2026`, `30 bps/side`)
+## Table 1 — Survivorship-Bias Audit (`5-Slot / 1-Per-Sector`, `₹5,00,000`, `30 bps/side`)
 
-| Strategy | Trades (N) | / Yr | Win % | Avg Ret | Nifty 50 | Alpha | Beat Nifty % | PF | Hold (d) | Seq DD* |
+Comparing **`True-PIT`** (dynamic membership on each historical trading day), **`2017-Frozen`** (10-year-old `2017-01-02` constituent list), and **`2026-Static`** (today's winners — survivorship-biased).
+
+### 1A. Liquid Fund (`6%` p.a. on idle cash)
+
+| Universe / Cohort | Final (INR) | Total % | CAGR % | Max DD % | Sh(6%) | Calmar | Trades | Win % | PF | Avg Depl % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `V1_ALL_FIXED` (baseline) | 9,350 | 936 | 46.6% | +0.06% | +0.57% | -0.51% | 43.8% | 1.02 | 11.1 | -98.49% |
-| `V2_PANIC22_OR_UP_TRAILING` | 4,972 | 498 | 47.7% | +0.95% | +0.90% | +0.05% | 42.5% | 1.30 | 14.4 | -95.40% |
-| `V2_2_STRICT_F7_FIXED` | 1,757 | 176 | 48.8% | +0.60% | +0.71% | -0.11% | 47.2% | 1.15 | 11.5 | -89.13% |
-| **`V2_2_STRICT_F7_TRAILING`** | **1,808** | **181** | **46.5%** | **+0.93%** | +0.63% | **+0.30%** | 45.7% | **1.29** | 12.9 | **-82.34%** |
+| **`N100 True-PIT (Liq 6%)`** | **12,03,128** | **+140.63%** | **+9.19%** | **-16.24%** | **0.41** | **0.57** | 374 | 53.2% | **1.41** | 33.2% |
+| `N100 2017-Frozen (Liq 6%)` | 11,25,124 | +125.02% | +8.46% | -20.27% | 0.34 | 0.42 | 360 | 53.1% | 1.38 | 32.3% |
+| `N100 2026-Static (Liq 6%)` | 12,68,578 | +153.72% | +9.77% | -15.04% | 0.47 | 0.65 | 381 | 56.2% | 1.43 | 32.1% |
+| **`N50 True-PIT (Liq 6%)`** | 10,94,163 | +118.83% | +8.16% | -11.79% | 0.36 | 0.69 | 243 | 49.4% | 1.38 | 24.1% |
+| `N50 2017-Frozen (Liq 6%)` | 11,44,973 | +128.99% | +8.65% | -15.15% | 0.43 | 0.57 | 238 | 50.4% | 1.46 | 21.9% |
+| `N50 2026-Static (Liq 6%)` | 13,71,318 | +174.26% | +10.63% | -13.19% | 0.66 | 0.81 | 249 | 55.8% | 1.66 | 22.8% |
 
-*\*`Seq DD` is computed chronologically (sorted by `exit_date`, `entry_date`, `symbol`) assuming an uncapped sequential 10% allocation per trade — it measures stacked cluster risk across all signals, NOT the 5-slot capped portfolio drawdown (see Table 3).*
+### 1B. Pure Cash (`0%` on idle cash)
+
+| Universe / Cohort | Final (INR) | Total % | CAGR % | Max DD % | Sh(6%) | Calmar | Trades | Win % | PF | Avg Depl % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`N100 True-PIT (Cash 0%)`** | **8,27,072** | **+65.41%** | **+5.17%** | -22.63% | **-0.03** | 0.23 | 374 | 53.2% | **1.40** | 33.2% |
+| `N100 2017-Frozen (Cash 0%)` | 7,70,781 | +54.16% | +4.43% | -26.49% | -0.12 | 0.17 | 360 | 53.1% | 1.36 | 32.3% |
+| `N100 2026-Static (Cash 0%)` | 8,60,128 | +72.03% | +5.58% | -23.22% | 0.01 | 0.24 | 381 | 56.2% | 1.42 | 32.0% |
+| `N50 True-PIT (Cash 0%)` | 7,12,038 | +42.41% | +3.60% | -18.40% | -0.29 | 0.20 | 243 | 49.4% | 1.38 | 24.1% |
+| `N50 2017-Frozen (Cash 0%)` | 7,36,385 | +47.28% | +3.95% | -19.76% | -0.24 | 0.20 | 238 | 50.4% | 1.45 | 21.9% |
+| `N50 2026-Static (Cash 0%)` | 8,83,379 | +76.68% | +5.87% | -15.98% | 0.04 | 0.37 | 249 | 55.8% | 1.67 | 22.8% |
+
+> **Major Reversal Caught:** `2026-Static` inflated **`Nifty 50` by `+2.47%/yr`** (`+10.63%` vs `+8.16%` True-PIT; `PF 1.66` vs `1.38`; `Win 55.8%` vs `49.4%`) and **`Nifty 100` by `+0.58%/yr`**. On real historical membership, **`Nifty 100` beats `Nifty 50`** (`+9.19%` vs `+8.16%` CAGR, `PF 1.41` vs `1.38`, `Sh(6%) 0.41` vs `0.36`).
 
 ---
 
-## Table 2 — Market-Cap Buckets (`STRICT F7 + Trailing Stop`, `30 bps/side`)
+## Table 2 — Trade-Level Market-Cap Buckets (`STRICT_F7` + Trailing, `+1.0%` BE, `30 bps/side`)
 
 | Bucket | Trades (N) | / Yr | Win % | Avg Ret | Nifty 50 | Alpha | Beat Nifty % | PF | Hold (d) | Seq DD* |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`Nifty Next 50` (Sweet Spot)** | **391** | **39** | **47.8%** | **+1.56%** | +0.61% | **+0.95%** | **46.3%** | **1.48** | 13.6 | **-30.95%** |
-| **`Nifty 50` (Core)** | **398** | **40** | **45.7%** | **+1.04%** | +0.57% | **+0.47%** | 46.0% | **1.35** | 14.2 | -35.11% |
-| **`Nifty 100` (Combined)** | **789** | **79** | **46.8%** | **+1.30%** | +0.59% | **+0.71%** | 46.1% | **1.42** | 13.9 | -55.18% |
-| `Midcap 150` | 1,019 | 102 | 46.3% | +0.64% | +0.65% | -0.01% | 45.3% | 1.20 | 12.2 | -62.97% |
+| `Nifty Next 50 (True-PIT)` | 418 | 42 | 54.8% | +0.60% | +0.44% | +0.16% | 44.7% | 1.19 | 12.5 | -36.31% |
+| `Nifty 50 (True-PIT)` | 409 | 41 | 51.1% | +0.57% | +0.69% | -0.11% | 42.5% | 1.19 | 14.4 | -32.64% |
+| **`Nifty 100 (True-PIT)`** | **826** | **83** | **52.9%** | **+0.58%** | **+0.58%** | **+0.00%** | **43.5%** | **1.19** | 13.4 | -56.99% |
+| *`Midcap 150 (2026 biased ref)`* | *1,017* | *102* | *59.1%* | *+0.57%* | *+0.62%* | *-0.05%* | *45.5%* | *1.18* | *11.9* | *-62.19%* |
 
-**Exit breakdown (`Nifty 100`, 789 trades):** `TRAIL_STOP` 458 (`58.0%`), `STOP_LOSS` 324 (`41.1%`), `TIME_STOP` 7 (`0.9%`).
-*(Why `Win%` is `46.8%` even though `58.0%` reached `+6%` to arm trailing stops: the breakeven floor is set at `+0.2%`, which sits **below** the `0.60%` round-trip cost at `30 bps/side`. Trades that arm at `+6%` and pull back to the `+0.2%` floor exit as small net losses around `-0.4%`. Notice in Table 3 that at `15 bps/side`, win rate jumps from `47.1%` to `57.5%`!)*
+*\*`Seq DD` is chronologically exit-sorted assuming uncapped equal 10% per trade (cluster risk proxy, not the 5-slot portfolio DD).*
+
+**Crucial finding:** Unconstrained across all `826` historical `Nifty 100` signals, **trade-level alpha is `+0.00%`** (`PF 1.19` across all three buckets!).
 
 ---
 
-## Table 3 — Realistic 5-Slot / 1-Per-Sector Portfolio (`Nifty 100`, `₹5,00,000`)
+## Table 3 — Honest Benchmark Comparison (`₹5,00,000`, `30 bps/side`, Indian `Rf = 6%` Sharpe)
 
-Day-by-day chronological mark-to-market simulation enforcing `max 5` open positions, `max 1` per NSE `Industry`, `1%` risk + `20%` capital cap × regime multiplier, and signals ranked by `(-score, symbol)`. Sharpe uses `Rf = 0%`.
-
-| Portfolio / Benchmark | Final (INR) | Total % | CAGR % | Max DD % | Sharpe | Calmar | Trades | Win % | PF | Avg Depl % |
+| Portfolio / Benchmark | Final (INR) | Total % | CAGR % | Max DD % | Sh(6%) | Calmar | Trades | Win % | PF | Avg Depl % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `N100 5-Slot Cash 0% (30 bps)` | 8,37,257 | +67.45% | +5.30% | -23.37% | 0.65 | 0.23 | 382 | 47.1% | 1.40 | 32.2% |
-| **`N100 5-Slot Liquid 6% (30 bps)`** | **12,32,301** | **+146.40%** | **+9.45%** | **-15.29%** | **1.11** | **0.62** | 382 | 47.1% | 1.41 | 32.2% |
-| `N100 5-Slot Cash 0% (15 bps)*` | 9,33,673 | +86.73% | +6.45% | -21.05% | 0.79 | 0.31 | 372 | 57.5% | 1.53 | 32.2% |
-| `Nifty 50 B&H (^NSEI price)` | 15,49,650 | +209.93% | +12.00% | -38.44% | 0.80 | 0.31 | B&H | N/A | N/A | 100.0% |
+| `N100 True-PIT (Cash 0%)` | 8,27,072 | +65.41% | +5.17% | -22.63% | -0.03 | 0.23 | 374 | 53.2% | 1.40 | 33.2% |
+| `N100 True-PIT (Liq 6%)` | 12,03,128 | +140.63% | +9.19% | -16.24% | 0.41 | 0.57 | 374 | 53.2% | 1.41 | 33.2% |
+| `N50 True-PIT (Liq 6%)` | 10,94,163 | +118.83% | +8.16% | -11.79% | 0.36 | 0.69 | 243 | 49.4% | 1.38 | 24.1% |
+| `N100 True-PIT + NIFTYBEES` | 17,58,523 | +251.70% | +13.42% | -33.38% | 0.50 | 0.40 | 374 | 53.2% | 1.46 | 33.2% |
+| **`Passive 32% N50 TRI~ + 68% Liq`** | **11,17,111** | **+123.42%** | **+8.38%** | **-11.64%** | **0.52** | **0.72** | B&H | N/A | N/A | 32.0% |
+| `Nifty 50 B&H (^NSEI Price)` | 15,49,650 | +209.93% | +12.00% | -38.44% | 0.44 | 0.31 | B&H | N/A | N/A | 100.0% |
+| **`Nifty 50 TRI Proxy (~+1.35%/yr)`** | **17,66,488** | **+253.30%** | **+13.47%** | -38.29% | **0.52** | 0.35 | B&H | N/A | N/A | 100.0% |
 
-- *Sensitivity note: `15 bps/side` is optimistic for NSE delivery equity (STT alone is `20 bps` RT); shown only to illustrate cost sensitivity.*
-- **Capital utilization (`30 bps/side`):** Average **`2.31 / 5` slots** occupied (`32.2%` deployed; **`67.8%` idle cash**). Skipped signals: **`980`** (5-slot cap), **`258`** (1-per-sector cap).
-- **Key takeaway:** On raw CAGR, **Nifty 50 Buy-and-Hold wins** (`+12.00%` vs `+9.45%` even with 6% idle liquid yield). On **risk-adjusted return**, parking the `67.8%` idle cash in a 6% liquid fund cut Max DD by **`60%`** (`-15.29%` vs `-38.44%`), lifted Sharpe (`1.11` vs `0.80`), and doubled Calmar (`0.62` vs `0.31`).
+**`N100 True-PIT` diagnostics:** avg slots **`2.29 / 5`** | skipped (slot / sector / locked-circuit) = `1,073 / 265 / 2` | `circuit_delayed_exits = 0` | `delisted_exits = 0`.
+
+**Honest Verdict vs Benchmarks (Pre-Tax):**
+- **vs `Nifty 50 TRI` (`+13.47%` CAGR, `Sh(6%) 0.52`):** Even with idle cash parked in `NIFTYBEES` (10 bps switch cost), the strategy slightly trails (`+13.42%`, `Sh(6%) 0.50`), though it trimmed Max DD (`-33.38%` vs `-38.29%`).
+- **vs Matched-Exposure `32% N50 TRI~ + 68% Liq 6%` (`+8.38%` CAGR, `Sh(6%) 0.52`, `-11.64%` DD):** `N100 True-PIT (Liq 6%)` earned `+0.81%/yr` more (`+9.19%`) pre-tax, **but** with wider drawdown (`-16.24%` vs `-11.64%`), lower Sharpe (`0.41` vs `0.52`), and lower Calmar (`0.57` vs `0.72`).
+- **After Tax:** ~13-day active swings incur **20% STCG** tax in India vs **12.5% LTCG** (+ ₹1.25L annual exemption) on passive buy-and-hold.
 
 ---
 
-## Table 4 — Chronological Stability & Year-by-Year Breakdown
+## Table 4 — Chronological Stability & Year-by-Year (`Nifty 100 True-PIT`)
 
-### 4A. Trade-Level Split (`Nifty 100 STRICT F7 Trailing`, `30 bps/side`)
+### 4A. Trade-Level Split (`Nifty 100 True-PIT`, `30 bps/side`)
 
 | Period | Trades (N) | / Yr | Win % | Avg Ret | Nifty 50 | Alpha | Beat Nifty % | PF | Hold (d) | Seq DD* |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `2017–2022` | 532 | 89 | 46.2% | +0.93% | +0.48% | +0.45% | 47.0% | 1.28 | 11.8 | -55.18% |
-| `2023–2026` | 259 | 65 | 48.3% | +2.05% | +0.88% | +1.17% | 44.8% | 1.76 | 17.4 | -18.50% |
+| `2017–2022` | 577 | 96 | 54.8% | +0.14% | +0.41% | **-0.27%** | 44.4% | **1.04** | 11.4 | -56.99% |
+| **`2023–2026`** | **251** | **63** | **49.4%** | **+1.66%** | +1.01% | **+0.64%** | 42.2% | **1.61** | 17.2 | -24.67% |
 
-### 4B. 5-Slot Cash Portfolio Split (`0%` idle, `30 bps/side`) vs Nifty 50
+### 4B. 5-Slot Liquid (`6%`) Portfolio Split vs Nifty 50 Price
 
-| Portfolio / Benchmark | Final (INR) | Total % | CAGR % | Max DD % | Sharpe | Calmar | Trades | Win % | PF | Avg Depl % |
+| Portfolio / Benchmark | Final (INR) | Total % | CAGR % | Max DD % | Sh(6%) | Calmar | Trades | Win % | PF | Avg Depl % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `5-Slot Cash (2017–2022)` | 6,41,030 | +28.21% | +4.23% | -23.37% | 0.51 | 0.18 | 247 | 48.2% | 1.32 | 27.2% |
-| `Nifty 50 (2017–2022)` | 11,06,750 | +121.35% | +14.18% | -38.44% | 0.84 | 0.37 | B&H | N/A | N/A | 100.0% |
-| `5-Slot Cash (2023–2026)` | 6,54,495 | +30.90% | +6.99% | -12.20% | 0.90 | 0.57 | 137 | 45.3% | 1.51 | 39.1% |
-| `Nifty 50 (2023–2026)` | 6,96,550 | +39.31% | +8.67% | -15.77% | 0.73 | 0.55 | B&H | N/A | N/A | 100.0% |
+| `N100 PIT Liq6 (2017–2022)` | 7,29,909 | +45.98% | +6.52% | -16.24% | 0.11 | 0.40 | 242 | 55.8% | 1.17 | 29.0% |
+| `Nifty 50 Price (2017–2022)` | 11,06,750 | +121.35% | +14.18% | -38.44% | 0.52 | 0.37 | B&H | N/A | N/A | 100.0% |
+| **`N100 PIT Liq6 (2023–2026)`** | **8,11,863** | **+62.37%** | **+12.93%** | **-9.55%** | **0.83** | **1.35** | 134 | 47.0% | **1.63** | 39.7% |
+| `Nifty 50 Price (2023–2026)` | 6,96,550 | +39.31% | +8.67% | -15.77% | 0.27 | 0.55 | B&H | N/A | N/A | 100.0% |
 
-### 4C. Year-by-Year (`Nifty 100 STRICT F7 Trailing` + 5-Slot Portfolio vs Nifty 50)
+### 4C. Year-by-Year (`Nifty 100 True-PIT` + 5-Slot Portfolios vs Nifty 50 Price)
 
-| Year | Trades (N) | Win % | Avg Ret | Nifty Trade | Alpha | PF | Port Cash (0%) | Port Liq (6%) | Nifty 50 B&H |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **2017** | 43 | 69.8% | +4.51% | +2.37% | +2.14% | 3.47 | +13.52% | +18.09% | +28.75% |
-| **2018** | 43 | 25.6% | **-2.69%** | -1.02% | -1.67% | **0.37** | **-13.15%** | **-9.03%** | +3.15% |
-| **2019** | 66 | 53.0% | +1.84% | +1.13% | +0.71% | 1.77 | -2.16% | +2.39% | +12.02% |
-| **2020** | 194 | 33.0% | -0.44% | -0.43% | -0.01% | 0.90 | +8.25% | +13.04% | +14.90% |
-| **2021** | 75 | 65.3% | +4.41% | +1.66% | +2.75% | 3.45 | +23.38% | +27.61% | +24.12% |
-| **2022** | 111 | 50.5% | +0.41% | +0.58% | -0.17% | 1.15 | -0.25% | +3.96% | +4.33% |
-| **2023** | 56 | 57.1% | +4.65% | +2.00% | +2.65% | 3.17 | +12.27% | +15.16% | +20.03% |
-| **2024** | 77 | 46.8% | +1.04% | +0.21% | +0.83% | 1.37 | +13.74% | +16.94% | +8.80% |
-| **2025** | 39 | 48.7% | +0.66% | +0.43% | +0.23% | 1.25 | +3.26% | +7.83% | +10.51% |
-| **2026** | 85 | 43.5% | +1.98% | +0.98% | +1.00% | 1.67 | -1.17% | +2.88% | -2.98% |
+| Year | Trades (N) | Win % | Avg Ret | Nifty Trade | Alpha | PF | P(0%) | P(6%) | Overlay | N50 B&H |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **2017** | 56 | 60.7% | +2.13% | +1.81% | +0.31% | 1.93 | +8.23% | +11.81% | +23.99% | +28.75% |
+| **2018** | 41 | 43.9% | -1.33% | -1.16% | -0.17% | 0.63 | -9.26% | -5.13% | -1.67% | +3.15% |
+| **2019** | 70 | 48.6% | -0.47% | +0.73% | -1.20% | 0.85 | -4.45% | -0.37% | +6.50% | +12.02% |
+| **2020** | 200 | 48.0% | -0.82% | -0.53% | -0.29% | 0.81 | +4.71% | +9.34% | +29.34% | +14.90% |
+| **2021** | 85 | 69.4% | +2.42% | +1.35% | +1.07% | 2.30 | +17.72% | +22.02% | +32.56% | +24.12% |
+| **2022** | 125 | 58.4% | -0.13% | +0.86% | -0.99% | 0.96 | -0.38% | +3.76% | +1.01% | +4.33% |
+| **2023** | 48 | 56.2% | +4.84% | +2.15% | +2.69% | 3.17 | +20.66% | +23.91% | +30.60% | +20.03% |
+| **2024** | 82 | 50.0% | +0.98% | +0.53% | +0.45% | 1.34 | +19.98% | +22.85% | +19.27% | +8.80% |
+| **2025** | 32 | 50.0% | +0.03% | +0.49% | -0.46% | 1.01 | +2.01% | +6.55% | +10.06% | +10.51% |
+| **2026** | 87 | 44.8% | +1.23% | +1.06% | +0.17% | 1.42 | -2.80% | +1.41% | -8.77% | -2.98% |
 
-*Portfolio with 6% liquid yield was positive in **9/10 years** (only 2018 negative at `-9.03%`). Pure-cash portfolio was positive in **6/10 years**.*
+*`N100 True-PIT (Liq 6%)` was positive in **8/10 years** (negative in 2018 `-5.13%` and 2019 `-0.37%`), while pure-cash `P(0%)` was positive in **6/10 years**.*
 
 ---
 
-## Methodology Fixes & Honest Limitations
+## Flaws Discovered & Rectified in v2.4
 
-### Execution & Statistical Fixes Applied in v2.2 (vs v2.1)
-1. **Chronological portfolio & drawdown accounting:** Replaced ticker-grouped unsorted DD (which severely understated crash-week losses like `-9.17%`) with chronologically exit-sorted `SeqDD` AND a true day-by-day mark-to-market 5-slot / 1-per-sector portfolio simulator (`-23.37%` cash / `-15.29%` liquid Max DD).
-2. **Entry-day stop checks:** Exit simulation now starts on entry day **`T+1`** checking `low <= SL` **before** crediting `high` to trailing peak.
-3. **Gap-down stop fills:** Stops fill at `min(SL, open) × (1 - slip)` rather than assuming exact stop price fills on overnight gaps.
-4. **Full slippage & `T+1` Nifty open alignment:** Applied exit slippage to `TIME_STOP` exits, raised default friction from `15` to **`30 bps/side`**, and aligned Nifty 50 benchmark entry to **`T+1` OPEN** (matching stock entry) instead of `T+1` close.
-5. **Full 10-year window & IST timestamps:** Added `2015-11` warmup so `2017–2026` runs `9.98` full active years with `Asia/Kolkata` dates.
-6. **Hardened live scanner parity:** Enforced the `20%` position allocation cap, `200`-bar corporate-action check, strict `200-DMA` requirement (no silent `50-DMA` fallback), `SKIP_EXTREME_CRASH` (`RSI < 22`), and date-alignment warnings.
-
-### Honest Limitations (Read Before Deploying Capital)
-- **Significant survivorship bias:** Backtesting **2026** index constituents across `2017–2026` excludes companies that plunged and fell out of Nifty 50 / Nifty Next 50 (e.g., **Yes Bank, DHFL, Zee Entertainment, Indiabulls Housing Finance**). For a **mean-reversion dip-buying** strategy, survivorship bias is **significant, not mild**, because fallen stocks are precisely where oversold bounces fail catastrophically. Real-world forward returns and drawdowns should be expected to be worse than backtested figures unless fundamental vetoes reliably filter deteriorating names.
-- **In-sample parameter selection:** Thresholds (`RSI ∈ [22, 32]`, `VIX >= 25`, `BE +6%`, `Nifty 100` universe) were chosen after examining historical data. Table 4 (`2017–2022` vs `2023–2026`) is a **stability check**, not a true out-of-sample test. True out-of-sample validation begins forward from **2027**.
-- **Dividend & index-return asymmetry:** Individual stock bars use Yahoo Finance dividend-adjusted `adjclose`, whereas `^NSEI` is a **price-return** index (excludes ~1.2–1.5% annual Nifty 50 dividend yield).
-- **Tax drag:** ~14-day mean-reversion swings incur **20% STCG** tax in India (and liquid funds are taxed at slab rate), whereas Nifty 50 buy-and-hold held > 1 year incurs **12.5% LTCG** (with ₹1.25L annual exemption).
-- **Event clustering:** Panic trades cluster sharply in macro selloffs (e.g., `194` Nifty 100 trades in 2020 alone). Always respect the **5-slot / 1-per-sector cap**.
+1. **Survivorship-bias reversal:** Static `2026` constituents inflated `Nifty 50` by **`+2.47%/yr`** and falsely suggested `Nifty 50` beat `Nifty 100`. Point-in-Time historical membership reversed the ranking back to **`Nifty 100`**.
+2. **Day-0 idle-cash accounting bug:** Idle yield previously accrued on `day_i == 0` before recording equity, causing `final_equity / initial_capital` to disagree with `total_return_pct`. Fixed by accruing idle return only for `day_i > 0` and anchoring `compute_curve_stats` to `initial_capital`.
+3. **Misleading `Rf = 0%` Sharpe ratio:** Reporting Sharpe with `Rf = 0%` made 77%-cash portfolios earning 6% liquid interest look falsely extraordinary (`1.48`). Switched primary Sharpe to **India's `Rf = 6.0%`** (`sharpe_rf0` retained in JSON for reference).
+4. **Zombie-position / delisting lock:** Missing-bar positions previously stayed open forever. Added forced `DELISTED_OR_HALTED` exit after `>= 5` consecutive missed NSE trading days.
+5. **Locked NSE circuit fills:** Blocked entries on locked circuit bars (`high == low` and `|move| >= 4%`) and deferred stop-loss/time-stop exits on locked lower-circuit bars until unlocked (`2` historical entries blocked in `N100 True-PIT`).
+6. **Missing historical sectors & conglomerate clustering:** Bundled exact NSE industries for all 16 historical Nifty 100 names absent from 2026 CSVs (`ACC`, `AWL`, `BANDHANBNK`, `CASTROLIND`, `EMAMILTD`, `GLAND`, `GSKCONS`, `HDFC`, `IGL`, `MINDTREE`, `NIACL`, `PEL`, `PGHH`, `SAMMAANCAP`, `SUNTV`, `ZEEL`) and added a **max 1 per business group / conglomerate** guardrail to [SKILL.md](../SKILL.md).
+7. **Remaining Yahoo `.NS` & data caveats:** `4` merged historical names (`GSKCONS`, `HDFC`, `MINDTREE`, `PEL`) are unavailable on Yahoo Finance; Yahoo contains occasional unadjusted demergers/splits (e.g., `TMPV 2025-10-14 -40%`, `VEDL 2026-04-30 -65%`, `TRENT 2026-01-01 -33%`, `CONCOR 2025-01-01 -21%` — none were held across open trades in `N100 True-PIT`); `2023–2026` outperformed strongly (`PF 1.61`), whereas `2017–2022` was flat (`PF 1.04`, `-0.27%` alpha), reminding us that **regime dependence and in-sample parameter selection** remain real risks. True out-of-sample begins forward from **2027**.

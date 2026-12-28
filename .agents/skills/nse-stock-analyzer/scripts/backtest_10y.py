@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """
-10-Year Chronological Forward Backtest — NSE Stock Analyzer v2.2 (Zero-dependency Python 3)
+10-Year Survivorship-Free Point-in-Time Backtest — NSE Stock Analyzer v2.4
+(Zero-dependency Python 3)
 
-Fetches split/bonus/dividend-adjusted daily OHLC from Yahoo Finance (.NS) with
-2015-11-01 warmup (IST timestamps) so the full 2017-2026 window has 200-DMA history,
-and official NSE index constituent CSVs (Nifty 50, Nifty Next 50, LargeMidcap 250).
+Uses bundled CC0 historical NSE index membership intervals (2017-2026) for
+Nifty 50, Nifty Next 50, and Nifty 100, plus Yahoo Finance (.NS) adjusted OHLC
+with 2015-11-01 warmup (IST timestamps) and complete NSE industry mappings.
 
-Produces 4 reproducible tables (default friction: 30 bps/side = 60 bps round-trip):
-  1. Strategy Evolution on LargeMidcap 250 (2017-2026)
-  2. Market-Cap Buckets under STRICT F7 Trailing Stop (2017-2026)
-  3. Realistic 5-Slot / 1-Per-Sector Portfolio Simulation on Nifty 100 vs Nifty 50 B&H
-  4. Chronological Stability (2017-2022 vs 2023-2026) & Year-by-Year Breakdown
+Produces 4 reproducible tables (default: 30 bps/side, +1.0% BE floor, Rf=6% Sharpe):
+  1. Survivorship-Bias Audit: True-PIT vs 2017-Frozen vs 2026-Static (N50 & N100)
+  2. Market-Cap Buckets (Trade-Level, True-PIT Nifty 50/Next 50/100 + 2026 Midcap 150 ref)
+  3. Honest Benchmark Comparison (True-PIT 5-Slot vs Matched 32/68 Passive, N50 Price/TRI~, NIFTYBEES Overlay)
+  4. Chronological Stability (2017-2022 vs 2023-2026) & Year-by-Year (Nifty 100 True-PIT)
 
 Usage:
-  python3 backtest_10y.py
-  python3 backtest_10y.py --out-json /tmp/backtest_10y_v22.json --slippage-bps 30
+  python3 -B backtest_10y.py
+  python3 -B backtest_10y.py --out-json /tmp/backtest_10y_v24.json --slippage-bps 30
 """
 
 import argparse
@@ -44,6 +45,7 @@ from backtest import (
     build_regime_series,
     compute_curve_stats,
     precompute_indicators,
+    simulate_passive_mix,
     simulate_portfolio,
     simulate_symbol_trades,
     summarize,
@@ -54,6 +56,31 @@ CSV_URLS = {
     "NIFTY_50": "https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv",
     "NIFTY_NEXT_50": "https://www.niftyindices.com/IndexConstituent/ind_niftynext50list.csv",
     "LARGEMIDCAP_250": "https://www.niftyindices.com/IndexConstituent/ind_niftylargemidcap250list.csv",
+}
+HIST_FALLBACK_URL = (
+    "https://raw.githubusercontent.com/aditya-jha/nse-historical-membership/"
+    "main/index_history/data/index_membership_history.csv"
+)
+BUNDLED_HIST_CSV = Path(__file__).resolve().parent.parent / "references" / "nifty100-history-2017-2026.csv"
+
+# Exact NSE industries for the 16 historical Nifty 100 names absent from 2026 LM250 CSVs
+HISTORICAL_SECTORS: Dict[str, str] = {
+    "ACC": "Construction Materials",
+    "AWL": "Fast Moving Consumer Goods",
+    "BANDHANBNK": "Financial Services",
+    "CASTROLIND": "Oil Gas & Consumable Fuels",
+    "EMAMILTD": "Fast Moving Consumer Goods",
+    "GLAND": "Healthcare",
+    "GSKCONS": "Fast Moving Consumer Goods",
+    "HDFC": "Financial Services",
+    "IGL": "Oil Gas & Consumable Fuels",
+    "MINDTREE": "Information Technology",
+    "NIACL": "Financial Services",
+    "PEL": "Financial Services",
+    "PGHH": "Fast Moving Consumer Goods",
+    "SAMMAANCAP": "Financial Services",
+    "SUNTV": "Media Entertainment & Publication",
+    "ZEEL": "Media Entertainment & Publication",
 }
 
 
@@ -75,9 +102,8 @@ def _http_get_text(url: str, timeout: int = 20, retries: int = 3) -> Optional[st
 
 def fetch_constituents(key: str, url: str, cache_dir: Path) -> List[Dict[str, str]]:
     cp = cache_dir / f"csv_{key}.csv"
-    text: Optional[str] = None
     if cp.exists() and cp.stat().st_size > 0:
-        text = cp.read_text(encoding="utf-8-sig")
+        text: Optional[str] = cp.read_text(encoding="utf-8-sig")
     else:
         text = _http_get_text(url)
         if text:
@@ -96,6 +122,53 @@ def fetch_constituents(key: str, url: str, cache_dir: Path) -> List[Dict[str, st
             "company": (row.get("Company Name") or sym).strip(),
         })
     return out
+
+
+def load_membership_history(cache_dir: Path) -> List[Dict[str, str]]:
+    text: Optional[str] = None
+    if BUNDLED_HIST_CSV.exists() and BUNDLED_HIST_CSV.stat().st_size > 0:
+        text = BUNDLED_HIST_CSV.read_text(encoding="utf-8-sig")
+    else:
+        cp = cache_dir / "csv_hist_membership.csv"
+        if cp.exists() and cp.stat().st_size > 0:
+            text = cp.read_text(encoding="utf-8-sig")
+        else:
+            text = _http_get_text(HIST_FALLBACK_URL)
+            if text:
+                cp.write_text(text, encoding="utf-8")
+    if not text:
+        return []
+    keep = {"Nifty 50", "Nifty Next 50", "Nifty 100"}
+    out: List[Dict[str, str]] = []
+    for r in csv.DictReader(io.StringIO(text)):
+        idx_name = (r.get("index_name") or "").strip()
+        sym = (r.get("symbol") or "").strip().upper()
+        vf = (r.get("valid_from") or "").strip()
+        vt = (r.get("valid_to") or "").strip()
+        if idx_name not in keep or not sym:
+            continue
+        if vt and vt < "2017-01-01":
+            continue
+        out.append({"index_name": idx_name, "symbol": sym, "valid_from": vf, "valid_to": vt})
+    return out
+
+
+def _build_intervals(hist_rows: List[Dict[str, str]], idx_name: str) -> Dict[str, List[Tuple[str, str]]]:
+    iv: Dict[str, List[Tuple[str, str]]] = {}
+    for r in hist_rows:
+        if r["index_name"] == idx_name:
+            iv.setdefault(r["symbol"], []).append((r["valid_from"] or "1900-01-01", r["valid_to"] or "9999-12-31"))
+    return iv
+
+
+def _active_on(hist_rows: List[Dict[str, str]], idx_name: str, dt: str) -> List[str]:
+    return sorted({
+        r["symbol"]
+        for r in hist_rows
+        if r["index_name"] == idx_name
+        and (not r["valid_from"] or r["valid_from"] <= dt)
+        and (not r["valid_to"] or r["valid_to"] >= dt)
+    })
 
 
 def fetch_yf_history(
@@ -183,16 +256,16 @@ def _trade_year_stats(trades: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]
 
 def _print_trade_table(title: str, rows: List[Tuple[str, Dict[str, Any], Optional[float]]]) -> None:
     print(f"\n=== {title} ===")
-    hdr = f"{'Strategy / Bucket':<28} {'N':>5} {'/Yr':>5} {'Win%':>6} {'AvgRet':>7} {'Nifty%':>7} {'Alpha':>7} {'Beat%':>6} {'PF':>5} {'Hold':>5} {'SeqDD*':>7}"
+    hdr = f"{'Strategy / Bucket':<32} {'N':>5} {'/Yr':>5} {'Win%':>6} {'AvgRet':>7} {'Nifty%':>7} {'Alpha':>7} {'Beat%':>6} {'PF':>5} {'Hold':>5} {'SeqDD*':>7}"
     print(hdr)
     print("-" * len(hdr))
     for label, s, years in rows:
         if s["trades"] == 0:
-            print(f"{label:<28}     0")
+            print(f"{label:<32}     0")
             continue
         per_yr = f"{s['trades'] / years:>5.0f}" if years and years > 0 else "  N/A"
         print(
-            f"{label:<28} {s['trades']:>5d} {per_yr} {s['win_rate_pct']:>5.1f}% "
+            f"{label:<32} {s['trades']:>5d} {per_yr} {s['win_rate_pct']:>5.1f}% "
             f"{s['avg_ret_pct']:>+6.2f}% {s['avg_nifty_pct']:>+6.2f}% "
             f"{s['avg_alpha_pct']:>+6.2f}% {s['beat_nifty_pct']:>5.1f}% "
             f"{s['profit_factor']:>5.2f} {s['avg_hold_days']:>5.1f} {s['seq_dd_10pct_alloc']:>6.2f}%"
@@ -203,8 +276,8 @@ def _print_trade_table(title: str, rows: List[Tuple[str, Dict[str, Any], Optiona
 def _print_portfolio_table(title: str, items: List[Dict[str, Any]]) -> None:
     print(f"\n=== {title} ===")
     hdr = (
-        f"{'Portfolio / Benchmark':<32} {'Final(INR)':>11} {'Total%':>8} {'CAGR%':>7} "
-        f"{'MaxDD%':>8} {'Sharpe':>6} {'Calmar':>6} {'Trades':>6} {'Win%':>6} {'PF':>5} {'Depl%':>6} {'SkipS':>5}"
+        f"{'Portfolio / Benchmark':<34} {'Final(INR)':>11} {'Total%':>8} {'CAGR%':>7} "
+        f"{'MaxDD%':>8} {'Sh(6%)':>6} {'Calmar':>6} {'Trades':>6} {'Win%':>6} {'PF':>5} {'Depl%':>6}"
     )
     print(hdr)
     print("-" * len(hdr))
@@ -213,16 +286,15 @@ def _print_portfolio_table(title: str, items: List[Dict[str, Any]]) -> None:
         win_str = f"{it['win_rate_pct']:>5.1f}%" if "win_rate_pct" in it else "   N/A"
         pf_str = f"{it['profit_factor']:>5.2f}" if "profit_factor" in it else "  N/A"
         depl_str = f"{it['avg_deployed_pct']:>5.1f}%" if "avg_deployed_pct" in it else "100.0%"
-        skip_str = f"{it['skipped_slot_cap']:>5d}" if "skipped_slot_cap" in it else "  N/A"
         print(
-            f"{it['label']:<32} {it['final_equity']:>11,.0f} {it['total_return_pct']:>+7.2f}% "
+            f"{it['label']:<34} {it['final_equity']:>11,.0f} {it['total_return_pct']:>+7.2f}% "
             f"{it['cagr_pct']:>+6.2f}% {it['max_dd_pct']:>7.2f}% {it['sharpe']:>6.2f} "
-            f"{it['calmar']:>6.2f} {trades_str} {win_str} {pf_str} {depl_str} {skip_str}"
+            f"{it['calmar']:>6.2f} {trades_str} {win_str} {pf_str} {depl_str}"
         )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="10-year reproducible backtest for NSE Stock Analyzer v2.2")
+    parser = argparse.ArgumentParser(description="10-year survivorship-free PIT backtest for NSE Stock Analyzer v2.4")
     parser.add_argument(
         "--cache-dir",
         default=str(Path(tempfile.gettempdir()) / "nse_stock_analyzer_yf_cache"),
@@ -268,7 +340,20 @@ def main() -> None:
     p1_years = max((dtmod.date.fromisoformat(split_prev) - dtmod.date.fromisoformat(active_dates[0])).days / 365.25, 0.1)
     p2_years = max((dtmod.date.fromisoformat(active_dates[-1]) - dtmod.date.fromisoformat(args.split_date)).days / 365.25, 0.1)
 
-    print("Fetching official NSE constituent CSVs...")
+    print("Loading Point-in-Time historical NSE membership & 2026 constituent CSVs...")
+    hist_rows = load_membership_history(cache_dir)
+    if not hist_rows:
+        print("Error: failed to load historical Nifty 100 membership CSV.", file=sys.stderr)
+        sys.exit(1)
+
+    iv_n50 = _build_intervals(hist_rows, "Nifty 50")
+    iv_nx50 = _build_intervals(hist_rows, "Nifty Next 50")
+    iv_n100 = _build_intervals(hist_rows, "Nifty 100")
+    n50_2017 = set(_active_on(hist_rows, "Nifty 50", active_dates[0]))
+    n100_2017 = set(_active_on(hist_rows, "Nifty 100", active_dates[0]))
+    n50_2026_pit = set(_active_on(hist_rows, "Nifty 50", end_date))
+    n100_2026_pit = set(_active_on(hist_rows, "Nifty 100", end_date))
+
     c_n50 = fetch_constituents("NIFTY_50", CSV_URLS["NIFTY_50"], cache_dir)
     c_nx50 = fetch_constituents("NIFTY_NEXT_50", CSV_URLS["NIFTY_NEXT_50"], cache_dir)
     c_lm250 = fetch_constituents("LARGEMIDCAP_250", CSV_URLS["LARGEMIDCAP_250"], cache_dir)
@@ -276,24 +361,27 @@ def main() -> None:
         print("Error: failed to fetch NSE constituent CSV lists.", file=sys.stderr)
         sys.exit(1)
 
-    n50_syms = {x["symbol"] for x in c_n50}
-    nx50_syms = {x["symbol"] for x in c_nx50}
-    n100_syms = n50_syms | nx50_syms
-    lm250_syms = {x["symbol"] for x in c_lm250}
-    mid150_syms = lm250_syms - n100_syms
-    all_syms = sorted(lm250_syms | n100_syms)
+    lm250_2026_syms = {x["symbol"] for x in c_lm250}
+    n50_2026_csv = {x["symbol"] for x in c_n50}
+    nx50_2026_csv = {x["symbol"] for x in c_nx50}
+    n100_2026_csv = n50_2026_csv | nx50_2026_csv
+    mid150_2026_syms = lm250_2026_syms - n100_2026_csv
 
-    sector_map: Dict[str, str] = {}
+    sector_map: Dict[str, str] = dict(HISTORICAL_SECTORS)
     for lst in (c_lm250, c_nx50, c_n50):
         for item in lst:
             sector_map[item["symbol"]] = item["industry"]
 
+    all_hist_n100_syms = set(iv_n100.keys())
+    all_syms = sorted(all_hist_n100_syms | lm250_2026_syms | n100_2026_csv)
     print(
-        f"Constituents (EQ): Nifty 50={len(n50_syms)}, Next 50={len(nx50_syms)}, "
-        f"Nifty 100={len(n100_syms)}, Midcap 150={len(mid150_syms)}, Total={len(all_syms)}"
+        f"Universe: Historical N100 (2017-2026)={len(all_hist_n100_syms)} "
+        f"(2017-01 N50={len(n50_2017)}, N100={len(n100_2017)}; 2026-12 N50={len(n50_2026_pit)}, N100={len(n100_2026_pit)}), "
+        f"2026 Midcap150={len(mid150_2026_syms)}, Total fetch={len(all_syms)}"
     )
 
     universe: Dict[str, Dict[str, Any]] = {}
+    missing_hist_n100: List[str] = []
     done = 0
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         futs = [ex.submit(fetch_yf_history, f"{sym}.NS", sym, cache_dir, period1, period2) for sym in all_syms]
@@ -302,215 +390,212 @@ def main() -> None:
             done += 1
             if len(rows) >= 260:
                 universe[sym] = precompute_indicators(rows)
+            elif sym in all_hist_n100_syms:
+                missing_hist_n100.append(sym)
             if done % 50 == 0 or done == len(all_syms):
                 print(f"  Fetched {done}/{len(all_syms)} ({len(universe)} valid >=260 bars) in {time.time() - t0:.1f}s")
 
-    n50_loaded = {s: universe[s] for s in sorted(n50_syms) if s in universe}
-    nx50_loaded = {s: universe[s] for s in sorted(nx50_syms) if s in universe}
-    n100_loaded = {s: universe[s] for s in sorted(n100_syms) if s in universe}
-    mid150_loaded = {s: universe[s] for s in sorted(mid150_syms) if s in universe}
-    lm250_loaded = {s: universe[s] for s in sorted(lm250_syms) if s in universe}
+    missing_hist_n100.sort()
+    hist_n100_loaded = {s: universe[s] for s in sorted(all_hist_n100_syms) if s in universe}
+    hist_n50_loaded = {s: universe[s] for s in sorted(iv_n50.keys()) if s in universe}
+    hist_nx50_loaded = {s: universe[s] for s in sorted(iv_nx50.keys()) if s in universe}
+    n50_2017_loaded = {s: universe[s] for s in sorted(n50_2017) if s in universe}
+    n100_2017_loaded = {s: universe[s] for s in sorted(n100_2017) if s in universe}
+    n50_2026_loaded = {s: universe[s] for s in sorted(n50_2026_pit) if s in universe}
+    n100_2026_loaded = {s: universe[s] for s in sorted(n100_2026_pit) if s in universe}
+    mid150_2026_loaded = {s: universe[s] for s in sorted(mid150_2026_syms) if s in universe}
 
     print(
-        f"\nLoaded: Nifty 50={len(n50_loaded)}/{len(n50_syms)}, "
-        f"Next 50={len(nx50_loaded)}/{len(nx50_syms)}, "
-        f"Midcap 150={len(mid150_loaded)}/{len(mid150_syms)}, "
-        f"LM250={len(lm250_loaded)}/{len(lm250_syms)}"
+        f"\nLoaded historical N100: {len(hist_n100_loaded)}/{len(all_hist_n100_syms)} "
+        f"(excluded/merged: {missing_hist_n100})"
     )
-    print(f"Active window: {active_dates[0]} -> {active_dates[-1]} ({window_years:.2f} yrs) | Friction: {args.slippage_bps:.0f} bps/side")
+    print(f"Active window: {active_dates[0]} -> {active_dates[-1]} ({window_years:.2f} yrs) | Friction: {args.slippage_bps:.0f} bps/side | BE: +1.0% @ +6% | Rf=6%")
 
-    def run_bucket(
-        sub_uni: Dict[str, Dict[str, Any]],
-        label: str,
-        mode: str,
-        exit_mode: str,
-        slip_bps: float,
-        s_dt: str,
-        e_dt: str,
-    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    def run_port(sub_uni, label, idle_rate=0.06, idle_mode="FIXED_RATE", iv_map=None, s_dt=None, e_dt=None):
+        return simulate_portfolio(
+            sub_uni, sector_map, regime_info,
+            mode="STRICT_F7", exit_mode="TRAILING",
+            initial_capital=args.capital, max_slots=5, max_per_sector=1,
+            risk_pct=1.0, max_alloc_pct=20.0, slippage_bps=args.slippage_bps,
+            be_trigger_pct=6.0, be_floor_pct=1.0,
+            idle_annual_rate=idle_rate, idle_mode=idle_mode, etf_switch_bps=10.0,
+            rf_annual=0.06, block_locked_circuit=True,
+            membership_intervals=iv_map,
+            start_date=s_dt or active_dates[0], end_date=e_dt or active_dates[-1],
+            label=label,
+        )
+
+    # Table 1: Survivorship-Bias Audit (5-Slot / 1-Per-Sector, Liquid 6% & Cash 0%)
+    t1_liq = [
+        run_port(hist_n100_loaded, "N100 True-PIT (Liq 6%)", 0.06, iv_map=iv_n100),
+        run_port(n100_2017_loaded, "N100 2017-Frozen (Liq 6%)", 0.06, iv_map=None),
+        run_port(n100_2026_loaded, "N100 2026-Static (Liq 6%)", 0.06, iv_map=None),
+        run_port(hist_n50_loaded, "N50  True-PIT (Liq 6%)", 0.06, iv_map=iv_n50),
+        run_port(n50_2017_loaded, "N50  2017-Frozen (Liq 6%)", 0.06, iv_map=None),
+        run_port(n50_2026_loaded, "N50  2026-Static (Liq 6%)", 0.06, iv_map=None),
+    ]
+    t1_cash = [
+        run_port(hist_n100_loaded, "N100 True-PIT (Cash 0%)", 0.0, iv_map=iv_n100),
+        run_port(n100_2017_loaded, "N100 2017-Frozen (Cash 0%)", 0.0, iv_map=None),
+        run_port(n100_2026_loaded, "N100 2026-Static (Cash 0%)", 0.0, iv_map=None),
+        run_port(hist_n50_loaded, "N50  True-PIT (Cash 0%)", 0.0, iv_map=iv_n50),
+        run_port(n50_2017_loaded, "N50  2017-Frozen (Cash 0%)", 0.0, iv_map=None),
+        run_port(n50_2026_loaded, "N50  2026-Static (Cash 0%)", 0.0, iv_map=None),
+    ]
+    _print_portfolio_table(
+        f"TABLE 1A: Survivorship-Bias Audit — Liquid 6% ({args.slippage_bps:.0f}bps, +1.0% BE, Rf=6%)",
+        t1_liq,
+    )
+    _print_portfolio_table(
+        f"TABLE 1B: Survivorship-Bias Audit — Cash 0% ({args.slippage_bps:.0f}bps, +1.0% BE, Rf=6%)",
+        t1_cash,
+    )
+
+    # Table 2: Trade-Level Market-Cap Buckets (True-PIT N50/Next50/N100 + 2026 Midcap150 ref)
+    def run_bucket(sub_uni, label, iv_map, s_dt, e_dt):
         tr_all: List[Dict[str, Any]] = []
         for sym, ind in sub_uni.items():
             tr_all.extend(
                 simulate_symbol_trades(
                     sym, ind, regime_info,
-                    mode=mode, exit_mode=exit_mode, slippage_bps=slip_bps,
+                    mode="STRICT_F7", exit_mode="TRAILING",
+                    slippage_bps=args.slippage_bps,
+                    be_trigger_pct=6.0, be_floor_pct=1.0,
+                    block_locked_circuit=True,
+                    membership_intervals=iv_map,
                     start_date=s_dt, end_date=e_dt,
                 )
             )
         return summarize(label, tr_all), tr_all
 
-    # Table 1: Strategy Evolution on LargeMidcap 250
-    t1_specs = [
-        ("V1_ALL_FIXED", "V1_UNFILTERED", "FIXED"),
-        ("V2_PANIC22_OR_UP_TRAILING", "V2_PANIC22_OR_UP", "TRAILING"),
-        ("V2_2_STRICT_F7_FIXED", "V2_2_STRICT_F7", "FIXED"),
-        ("V2_2_STRICT_F7_TRAILING", "V2_2_STRICT_F7", "TRAILING"),
-    ]
-    t1_rows = []
-    t1_json = {}
-    for label, mode, ex_m in t1_specs:
-        s, _ = run_bucket(lm250_loaded, label, mode, ex_m, args.slippage_bps, active_dates[0], active_dates[-1])
-        t1_rows.append((label, s, window_years))
-        t1_json[label] = s
-    _print_trade_table(
-        f"TABLE 1: Strategy Evolution (LargeMidcap 250, {active_dates[0][:4]}-{active_dates[-1][:4]}, {args.slippage_bps:.0f} bps/side)",
-        t1_rows,
-    )
-
-    # Table 2: Market-Cap Buckets (V2_2_STRICT_F7_TRAILING)
     t2_specs = [
-        ("Nifty Next 50", nx50_loaded),
-        ("Nifty 50", n50_loaded),
-        ("Nifty 100 (Combined)", n100_loaded),
-        ("Midcap 150", mid150_loaded),
+        ("Nifty Next 50 (True-PIT)", hist_nx50_loaded, iv_nx50),
+        ("Nifty 50 (True-PIT)", hist_n50_loaded, iv_n50),
+        ("Nifty 100 (True-PIT)", hist_n100_loaded, iv_n100),
+        ("Midcap 150 (2026 biased ref)", mid150_2026_loaded, None),
     ]
     t2_rows = []
     t2_json = {}
-    n100_trades: List[Dict[str, Any]] = []
-    for label, sub_uni in t2_specs:
-        s, tr = run_bucket(
-            sub_uni, label, "V2_2_STRICT_F7", "TRAILING", args.slippage_bps, active_dates[0], active_dates[-1]
-        )
+    n100_pit_trades: List[Dict[str, Any]] = []
+    for label, sub_uni, iv_map in t2_specs:
+        s, tr = run_bucket(sub_uni, label, iv_map, active_dates[0], active_dates[-1])
         t2_rows.append((label, s, window_years))
         t2_json[label] = s
-        if label == "Nifty 100 (Combined)":
-            n100_trades = tr
+        if label == "Nifty 100 (True-PIT)":
+            n100_pit_trades = tr
     _print_trade_table(
-        f"TABLE 2: Market-Cap Buckets (STRICT F7 + Trailing Stop, {args.slippage_bps:.0f} bps/side)",
+        f"TABLE 2: Trade-Level Buckets (STRICT_F7 + Trailing, +1.0% BE, {args.slippage_bps:.0f} bps/side)",
         t2_rows,
     )
 
-    # Table 3: Realistic 5-Slot / 1-Per-Sector Portfolio Simulation (Nifty 100)
-    port_cash_30 = simulate_portfolio(
-        n100_loaded, sector_map, regime_info,
-        mode="V2_2_STRICT_F7", exit_mode="TRAILING",
-        initial_capital=args.capital, max_slots=5, max_per_sector=1,
-        risk_pct=1.0, max_alloc_pct=20.0, slippage_bps=args.slippage_bps,
-        idle_annual_rate=0.0, start_date=active_dates[0], end_date=active_dates[-1],
-        label=f"N100 5-Slot Cash 0% ({args.slippage_bps:.0f}bps)",
-    )
-    port_liq_30 = simulate_portfolio(
-        n100_loaded, sector_map, regime_info,
-        mode="V2_2_STRICT_F7", exit_mode="TRAILING",
-        initial_capital=args.capital, max_slots=5, max_per_sector=1,
-        risk_pct=1.0, max_alloc_pct=20.0, slippage_bps=args.slippage_bps,
-        idle_annual_rate=0.06, start_date=active_dates[0], end_date=active_dates[-1],
-        label=f"N100 5-Slot Liq 6% ({args.slippage_bps:.0f}bps)",
-    )
-    port_cash_15 = simulate_portfolio(
-        n100_loaded, sector_map, regime_info,
-        mode="V2_2_STRICT_F7", exit_mode="TRAILING",
-        initial_capital=args.capital, max_slots=5, max_per_sector=1,
-        risk_pct=1.0, max_alloc_pct=20.0, slippage_bps=15.0,
-        idle_annual_rate=0.0, start_date=active_dates[0], end_date=active_dates[-1],
-        label="N100 5-Slot Cash 0% (15bps)",
+    # Table 3: Honest Benchmark Comparison (True-PIT 5-Slot vs Matched 32/68, N50 Price/TRI~, NIFTYBEES Overlay)
+    p_n100_cash = t1_cash[0]
+    p_n100_liq = t1_liq[0]
+    p_n50_liq = t1_liq[3]
+    p_n100_overlay = run_port(hist_n100_loaded, "N100 True-PIT + NIFTYBEES", 0.0, idle_mode="NIFTY_OVERLAY", iv_map=iv_n100)
+    p_mix_32 = simulate_passive_mix(
+        active_dates, regime_info["nifty_close_map"], eq_weight=0.32,
+        initial_capital=args.capital, div_annual_yield=0.0135, liq_annual_rate=0.06,
+        rf_annual=0.06, label="Passive 32% N50 TRI~ + 68% Liq",
     )
     nifty_closes_active = [regime_info["nifty_close_map"][d] for d in active_dates]
-    nifty_stats = compute_curve_stats(active_dates, nifty_closes_active)
-    nifty_bench = {
-        "label": "Nifty 50 B&H (^NSEI price)",
+    nifty_stats = compute_curve_stats(active_dates, nifty_closes_active, rf_annual=0.06)
+    nifty_price_bench = {
+        "label": "Nifty 50 B&H (^NSEI Price)",
         "final_equity": round(args.capital * (1.0 + nifty_stats["total_return_pct"] / 100.0), 2),
         **nifty_stats,
     }
+    nifty_tri_bench = simulate_passive_mix(
+        active_dates, regime_info["nifty_close_map"], eq_weight=1.0,
+        initial_capital=args.capital, div_annual_yield=0.0135, liq_annual_rate=0.0,
+        rf_annual=0.06, label="Nifty 50 TRI Proxy (~+1.35%/yr)",
+    )
+    t3_items = [p_n100_cash, p_n100_liq, p_n50_liq, p_n100_overlay, p_mix_32, nifty_price_bench, nifty_tri_bench]
     _print_portfolio_table(
-        f"TABLE 3: 5-Slot / 1-Per-Sector Portfolio (Nifty 100, INR {args.capital:,.0f}, Rf=0% Sharpe)",
-        [port_cash_30, port_liq_30, port_cash_15, nifty_bench],
+        f"TABLE 3: Honest Benchmark Comparison (INR {args.capital:,.0f}, {args.slippage_bps:.0f}bps, Rf=6% Sharpe)",
+        t3_items,
     )
     print(
-        f"  Avg slots used (Cash {args.slippage_bps:.0f}bps): {port_cash_30['avg_slots_used']:.2f} / 5 | "
-        f"Skipped (sector cap): {port_cash_30['skipped_sector_cap']} | "
-        f"Skipped (slot cap): {port_cash_30['skipped_slot_cap']}"
+        f"  N100 True-PIT diagnostics: avg slots={p_n100_liq['avg_slots_used']:.2f}/5 | "
+        f"skipped(slot/sec/ckt)={p_n100_liq['skipped_slot_cap']}/{p_n100_liq['skipped_sector_cap']}/{p_n100_liq['skipped_circuit']} | "
+        f"delayed_exits={p_n100_liq['circuit_delayed_exits']} | delisted_exits={p_n100_liq['delisted_exits']}"
     )
 
-    # Table 4: Chronological Stability (2017-2022 vs 2023-2026) & Year-by-Year
-    s_early, _ = run_bucket(
-        n100_loaded, f"N100 F7 ({active_dates[0][:4]}-{split_prev[:4]})",
-        "V2_2_STRICT_F7", "TRAILING", args.slippage_bps, active_dates[0], split_prev,
-    )
-    s_late, _ = run_bucket(
-        n100_loaded, f"N100 F7 ({args.split_date[:4]}-{active_dates[-1][:4]})",
-        "V2_2_STRICT_F7", "TRAILING", args.slippage_bps, args.split_date, active_dates[-1],
-    )
+    # Table 4: Chronological Stability (2017-2022 vs 2023-2026) & Year-by-Year (Nifty 100 True-PIT)
+    s_early, _ = run_bucket(hist_n100_loaded, f"N100 PIT ({active_dates[0][:4]}-{split_prev[:4]})", iv_n100, active_dates[0], split_prev)
+    s_late, _ = run_bucket(hist_n100_loaded, f"N100 PIT ({args.split_date[:4]}-{active_dates[-1][:4]})", iv_n100, args.split_date, active_dates[-1])
     _print_trade_table(
-        "TABLE 4A: Chronological Stability (Nifty 100 STRICT F7 Trailing, Trade-Level)",
+        "TABLE 4A: Chronological Stability (Nifty 100 True-PIT, Trade-Level)",
         [(s_early["label"], s_early, p1_years), (s_late["label"], s_late, p2_years)],
     )
 
-    p_early = simulate_portfolio(
-        n100_loaded, sector_map, regime_info,
-        mode="V2_2_STRICT_F7", exit_mode="TRAILING",
-        initial_capital=args.capital, max_slots=5, max_per_sector=1,
-        risk_pct=1.0, max_alloc_pct=20.0, slippage_bps=args.slippage_bps,
-        idle_annual_rate=0.0, start_date=active_dates[0], end_date=split_prev,
-        label=f"5-Slot Cash ({active_dates[0][:4]}-{split_prev[:4]})",
-    )
-    p_late = simulate_portfolio(
-        n100_loaded, sector_map, regime_info,
-        mode="V2_2_STRICT_F7", exit_mode="TRAILING",
-        initial_capital=args.capital, max_slots=5, max_per_sector=1,
-        risk_pct=1.0, max_alloc_pct=20.0, slippage_bps=args.slippage_bps,
-        idle_annual_rate=0.0, start_date=args.split_date, end_date=active_dates[-1],
-        label=f"5-Slot Cash ({args.split_date[:4]}-{active_dates[-1][:4]})",
-    )
+    p_early = run_port(hist_n100_loaded, f"N100 PIT Liq6 ({active_dates[0][:4]}-{split_prev[:4]})", 0.06, iv_map=iv_n100, s_dt=active_dates[0], e_dt=split_prev)
+    p_late = run_port(hist_n100_loaded, f"N100 PIT Liq6 ({args.split_date[:4]}-{active_dates[-1][:4]})", 0.06, iv_map=iv_n100, s_dt=args.split_date, e_dt=active_dates[-1])
     d_early = [d for d in active_dates if d <= split_prev]
     d_late = [d for d in active_dates if d >= args.split_date]
-    n_early_s = compute_curve_stats(d_early, [regime_info["nifty_close_map"][d] for d in d_early])
-    n_late_s = compute_curve_stats(d_late, [regime_info["nifty_close_map"][d] for d in d_late])
+    n_early_s = compute_curve_stats(d_early, [regime_info["nifty_close_map"][d] for d in d_early], rf_annual=0.06)
+    n_late_s = compute_curve_stats(d_late, [regime_info["nifty_close_map"][d] for d in d_late], rf_annual=0.06)
     _print_portfolio_table(
-        "TABLE 4B: Chronological Stability (5-Slot Cash 0% vs Nifty 50 B&H)",
+        "TABLE 4B: Chronological Stability (N100 True-PIT Liq 6% vs Nifty 50 Price)",
         [
             p_early,
-            {"label": f"Nifty 50 ({active_dates[0][:4]}-{split_prev[:4]})", "final_equity": round(args.capital * (1.0 + n_early_s["total_return_pct"] / 100.0), 2), **n_early_s},
+            {"label": f"Nifty 50 Price ({active_dates[0][:4]}-{split_prev[:4]})", "final_equity": round(args.capital * (1.0 + n_early_s["total_return_pct"] / 100.0), 2), **n_early_s},
             p_late,
-            {"label": f"Nifty 50 ({args.split_date[:4]}-{active_dates[-1][:4]})", "final_equity": round(args.capital * (1.0 + n_late_s["total_return_pct"] / 100.0), 2), **n_late_s},
+            {"label": f"Nifty 50 Price ({args.split_date[:4]}-{active_dates[-1][:4]})", "final_equity": round(args.capital * (1.0 + n_late_s["total_return_pct"] / 100.0), 2), **n_late_s},
         ],
     )
 
-    print("\n=== TABLE 4C: Year-by-Year (Nifty 100 STRICT F7 Trailing + 5-Slot Portfolio vs Nifty 50) ===")
-    yr_hdr = f"{'Year':<6} {'N':>4} {'Win%':>6} {'AvgRet':>7} {'NiftyT':>7} {'Alpha':>7} {'PF':>5} | {'P(0%)':>7} {'P(6%)':>7} {'N50 B&H':>8}"
+    print("\n=== TABLE 4C: Year-by-Year (Nifty 100 True-PIT + 5-Slot Portfolios vs Nifty 50 Price) ===")
+    yr_hdr = f"{'Year':<6} {'N':>4} {'Win%':>6} {'AvgRet':>7} {'NiftyT':>7} {'Alpha':>7} {'PF':>5} | {'P(0%)':>7} {'P(6%)':>7} {'Ovly':>7} {'N50 B&H':>8}"
     print(yr_hdr)
     print("-" * len(yr_hdr))
-    tr_by_yr = _trade_year_stats(n100_trades)
+    tr_by_yr = _trade_year_stats(n100_pit_trades)
     all_yrs = sorted(set(tr_by_yr.keys()) | set(nifty_stats["yearly_returns"].keys()))
     for yr in all_yrs:
         ty = tr_by_yr.get(yr)
-        p0 = port_cash_30["yearly_returns"].get(yr, 0.0)
-        p6 = port_liq_30["yearly_returns"].get(yr, 0.0)
+        p0 = p_n100_cash["yearly_returns"].get(yr, 0.0)
+        p6 = p_n100_liq["yearly_returns"].get(yr, 0.0)
+        pov = p_n100_overlay["yearly_returns"].get(yr, 0.0)
         nb = nifty_stats["yearly_returns"].get(yr, 0.0)
         if ty:
             print(
                 f"{yr:<6} {ty['trades']:>4d} {ty['win_rate_pct']:>5.1f}% {ty['avg_ret_pct']:>+6.2f}% "
                 f"{ty['avg_nifty_pct']:>+6.2f}% {ty['avg_alpha_pct']:>+6.2f}% {ty['profit_factor']:>5.2f} | "
-                f"{p0:>+6.2f}% {p6:>+6.2f}% {nb:>+7.2f}%"
+                f"{p0:>+6.2f}% {p6:>+6.2f}% {pov:>+6.2f}% {nb:>+7.2f}%"
             )
         else:
-            print(f"{yr:<6}    0    N/A     N/A     N/A     N/A   N/A | {p0:>+6.2f}% {p6:>+6.2f}% {nb:>+7.2f}%")
+            print(f"{yr:<6}    0    N/A     N/A     N/A     N/A   N/A | {p0:>+6.2f}% {p6:>+6.2f}% {pov:>+6.2f}% {nb:>+7.2f}%")
 
     if args.out_json:
         payload = {
             "meta": {
+                "version": "v2.4",
                 "start_date": active_dates[0],
                 "end_date": active_dates[-1],
                 "window_years": round(window_years, 2),
                 "split_date": args.split_date,
                 "slippage_bps_per_side": args.slippage_bps,
+                "be_trigger_pct": 6.0,
+                "be_floor_pct": 1.0,
+                "rf_annual": 0.06,
                 "capital_inr": args.capital,
                 "loaded_counts": {
-                    "nifty_50": f"{len(n50_loaded)}/{len(n50_syms)}",
-                    "nifty_next_50": f"{len(nx50_loaded)}/{len(nx50_syms)}",
-                    "nifty_100": f"{len(n100_loaded)}/{len(n100_syms)}",
-                    "midcap_150": f"{len(mid150_loaded)}/{len(mid150_syms)}",
-                    "largemidcap_250": f"{len(lm250_loaded)}/{len(lm250_syms)}",
+                    "hist_nifty_100": f"{len(hist_n100_loaded)}/{len(all_hist_n100_syms)}",
+                    "hist_nifty_50": f"{len(hist_n50_loaded)}/{len(iv_n50)}",
+                    "hist_nifty_next_50": f"{len(hist_nx50_loaded)}/{len(iv_nx50)}",
+                    "nifty_100_2017_frozen": f"{len(n100_2017_loaded)}/{len(n100_2017)}",
+                    "nifty_50_2017_frozen": f"{len(n50_2017_loaded)}/{len(n50_2017)}",
+                    "midcap_150_2026_ref": f"{len(mid150_2026_loaded)}/{len(mid150_2026_syms)}",
                 },
+                "missing_hist_nifty_100": missing_hist_n100,
+                "bundled_hist_csv": str(BUNDLED_HIST_CSV),
             },
-            "table1_evolution": t1_json,
-            "table2_buckets": t2_json,
-            "table3_portfolio": {
-                "cash_30bps": port_cash_30,
-                "liquid_6pct_30bps": port_liq_30,
-                "cash_15bps": port_cash_15,
-                "nifty50_bh": nifty_bench,
+            "table1_survivorship_audit": {
+                "liquid_6pct": t1_liq,
+                "cash_0pct": t1_cash,
             },
+            "table2_pit_buckets": t2_json,
+            "table3_benchmarks": t3_items,
             "table4_stability": {
                 "trade_early": s_early,
                 "trade_late": s_late,

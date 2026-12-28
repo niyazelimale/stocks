@@ -2,43 +2,42 @@
 name: nse-stock-analyzer
 description: >-
   Use this skill when the user wants a disciplined, multi-gate technical and risk
-  analysis of NSE Nifty 100 large-cap stocks using the v2.2 F7 gate, Nifty 50 and
-  India VIX market regime, 200-bar corporate-action safety check, 2x ATR trailing
-  stop with +6% breakeven floor, fixed 1% risk / 20% capped position sizing, and
-  chronological portfolio backtesting against Nifty 50.
+  analysis of NSE Nifty 100 large-cap stocks using the v2.4 STRICT F7 gate,
+  Nifty 50 and India VIX market regime, 200-bar corporate-action safety check,
+  2x ATR trailing stop with +1.0% breakeven floor (armed at +6%), fixed 1% risk /
+  20% capped position sizing, and survivorship-free Point-in-Time portfolio
+  backtesting against Nifty 50 Price, Nifty 50 TRI, and matched-exposure passive
+  benchmarks.
 ---
 
-# NSE Stock Analyzer v2.2 (`Nifty 100` + `STRICT F7` + Trailing Stop)
+# NSE Stock Analyzer v2.4 (`Nifty 100` Point-in-Time + `STRICT F7` + `+1.0%` BE)
 
 Use this skill for disciplined, quantitative mean-reversion analysis of **NSE Large-Cap**
-equities (`Nifty 50` + `Nifty Next 50`) using zero-dependency Python 3 scripts:
+equities (**`Nifty 100` primary**: `Nifty 50` + `Nifty Next 50`; `Nifty 50` optional low-DD
+variant) using zero-dependency Python 3 scripts:
 [analyzer.py](./scripts/analyzer.py), [backtest.py](./scripts/backtest.py), and
 [backtest_10y.py](./scripts/backtest_10y.py).
 
-**Verified 10-Year Backtest (`2017-01-02 → 2026-12-28`, `9.98 yrs`, `30 bps/side` costs):**
-- **Trade-Level (`STRICT F7` + Trailing Stop, `T+1` open entry, gap-down fills):**
-  - **`Nifty Next 50`:** `391` (`39/yr`) | `47.8%` win | **`+1.56%` avg ret** | **`+0.95%` alpha** | **`PF 1.48`** | `-30.95%` SeqDD
-  - **`Nifty 50`:** `398` (`40/yr`) | `45.7%` win | **`+1.04%` avg ret** | **`+0.47%` alpha** | **`PF 1.35`** | `-35.11%` SeqDD
-  - **`Nifty 100`:** `789` (`79/yr`) | `46.8%` win | **`+1.30%` avg ret** | **`+0.71%` alpha** | **`PF 1.42`** | `-55.18%` SeqDD
-  - *vs `Midcap 150`: `+0.64%` avg ret, `-0.01%` alpha, `PF 1.20`.*
-- **Realistic 5-Slot / 1-Per-Sector Portfolio (`Nifty 100`, `₹5,00,000`, `30 bps/side`):**
-  - **Pure Cash (`0%` idle):** `+67.45%` (`+5.30%` CAGR) | `-23.37%` Max DD | Sharpe `0.65` | `32.2%` avg deployed
-  - **Liquid Fund (`6%` p.a. idle):** `+146.40%` (`+9.45%` CAGR) | **`-15.29%` Max DD** | **Sharpe `1.11`** | **Calmar `0.62`**
-  - *vs `Nifty 50` B&H (`^NSEI` price): `+209.93%` (`+12.00%` CAGR) | `-38.44%` Max DD | Sharpe `0.80` | Calmar `0.31`.*
+**Survivorship-Free 10-Year Point-in-Time Backtest (`2017-01-02 → 2026-12-28`, `9.98 yrs`, `30 bps/side`, `+1.0%` BE, Indian `Rf = 6%` Sharpe):**
+- Uses bundled CC0 historical NSE membership ([nifty100-history-2017-2026.csv](./references/nifty100-history-2017-2026.csv), `167/172` historical `Nifty 100` loaded; `4` merged: `GSKCONS`, `HDFC`, `MINDTREE`, `PEL`, plus `VAML` `<260` bars).
+- **5-Slot / 1-Per-Sector Portfolio (`₹5,00,000`, `30 bps/side`):**
+  - **`Nifty 100` True-PIT (`Liq 6%`):** **`+140.63%` (`+9.19%` CAGR)** | `-16.24%` Max DD | **`Sh(6%) 0.41`** | Calmar `0.57` | `53.2%` win | `PF 1.41` (`33.2%` avg deployed)
+  - **`Nifty 100` True-PIT (`Cash 0%`):** `+65.41%` (`+5.17%` CAGR) | `-22.63%` Max DD | `Sh(6%) -0.03` | Calmar `0.23` | `53.2%` win | `PF 1.40`
+  - **`Nifty 50` True-PIT (`Liq 6%`):** `+118.83%` (`+8.16%` CAGR) | `-11.79%` Max DD | `Sh(6%) 0.36` | Calmar `0.69` | `49.4%` win | `PF 1.38` (`24.1%` avg deployed)
+  - **`Nifty 100` True-PIT + `NIFTYBEES` Overlay:** `+251.70%` (`+13.42%` CAGR) | `-33.38%` Max DD | `Sh(6%) 0.50` | Calmar `0.40`
+  - *Benchmarks:* **`Passive 32% N50 TRI~ + 68% Liq 6%`**: `+123.42%` (`+8.38%` CAGR) | `-11.64%` DD | **`Sh(6%) 0.52`** | Calmar `0.72` • **`Nifty 50 TRI~` (`+1.35%/yr` div)**: `+253.30%` (`+13.47%` CAGR) | `-38.29%` DD | **`Sh(6%) 0.52`** • **`Nifty 50` Price (`^NSEI`)**: `+209.93%` (`+12.00%` CAGR) | `-38.44%` DD | `Sh(6%) 0.44`.
+- **Honest Trade-Level Reality (`Nifty 100` True-PIT, `826` trades):** `52.9%` win | `+0.58%` avg ret | `+0.58%` Nifty | **`+0.00%` alpha** | **`PF 1.19`**.
 
-> **Honest Limitations:** Current (2026) index constituents introduce **significant survivorship bias**
-> for dip-buying strategies (collapsed historical names like Yes Bank, DHFL, Zee, and Indiabulls HF are absent).
-> Parameters were selected on historical data (`2017–2022` vs `2023–2026` is a stability check, not true OOS),
-> and live delivery equity incurs ~20% STCG tax on short swings. Educational and research use only — never
-> personalized investment advice.
+> **Bottom-Line Honesty:** After removing survivorship bias (`2026-Static` inflated `Nifty 50` by **`+2.47%/yr`**!) and using India's `Rf = 6%` Sharpe, **`STRICT F7` is an effective risk-managed mean-reversion overlay** (especially strong in `2023–2026`: `+12.93%` vs `+8.67%` Nifty Price, `-9.55%` DD, `Sh(6%) 0.83`), **NOT a proven alpha machine over passive `Nifty 50 TRI` or `32/68` passive after taxes** (`20%` STCG vs `12.5%` LTCG). Educational and quantitative research only — never personalized investment advice.
 
 ## 1. Data Inputs & Prerequisites
 
 - **Primary source:** `nse-bhavcopy` MCP (`get_stock_history`, `get_corporate_actions`) if connected.
 - **Fallback (no MCP needed):** Yahoo Finance `.NS` JSON cache created by running [backtest_10y.py](./scripts/backtest_10y.py) (cached in `/tmp/nse_stock_analyzer_yf_cache`) or user-supplied JSON files.
-- **Official NSE constituent CSVs:**
+- **Official NSE constituent CSVs (live scans):**
   - Nifty 50: `https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv`
   - Nifty Next 50: `https://www.niftyindices.com/IndexConstituent/ind_niftynext50list.csv`
+- **Historical membership (backtests):** [nifty100-history-2017-2026.csv](./references/nifty100-history-2017-2026.csv) (CC0 1.0, exact `50/50/100` cardinality across `2017–2026`).
 - **Minimum history:** **`>= 200` trading days** per stock and Nifty 50 for the 200-DMA gate (`analyzer.py` never silently falls back to 50-DMA).
 - **Accepted JSON schema** (keys are case-insensitive; dates normalized from `YYYY-MM-DD`, `DD-MM-YYYY`, `DD-MMM-YYYY`, or `YYYY/MM/DD`; duplicates deduplicated keeping latest row):
   ```json
@@ -53,8 +52,8 @@ equities (`Nifty 50` + `Nifty Next 50`) using zero-dependency Python 3 scripts:
 
 ## 2. Mandatory 5-Gate Workflow
 
-1. **Universe Filter — `Nifty 100` Only**
-   - Restrict scans to **`Nifty 50` + `Nifty Next 50`** (drop mid/small caps).
+1. **Universe Filter — `Nifty 100` Primary (`Nifty 50` + `Nifty Next 50`)**
+   - On survivorship-free Point-in-Time data, **`Nifty 100`** beats `Nifty 50` alone (`+9.19%` vs `+8.16%` CAGR, `PF 1.41` vs `1.38`, `Sh(6%) 0.41` vs `0.36`). Use `Nifty 50` alone only if targeting lower drawdown (`-11.79%`) with lower return. Drop mid/small caps.
 
 2. **Market Regime Gate (`Nifty 50` + `India VIX`)**
    - `PANIC_OPPORTUNITY` (`VIX >= 25`): **1.0× size** — *only regime allowing `< 200-DMA` oversold bounces.*
@@ -67,9 +66,9 @@ equities (`Nifty 50` + `Nifty Next 50`) using zero-dependency Python 3 scripts:
    - Run `get_corporate_actions(symbol)` (or verify exchange filings) before acting on raw Bhavcopy data.
    - [analyzer.py](./scripts/analyzer.py) auto-rejects non-positive closes, single-day drops `<= -20%`, or jumps `>= +50%` across the full **200-bar** lookback as `REJECT_CA_DATA`, and emits a soft `ca_warning` on drops in `(-20%, -15%]` over the last 63 bars (1:5 bonus / demerger risk).
 
-4. **v2.2 `STRICT F7` Technical Gate ([analyzer.py](./scripts/analyzer.py))**
+4. **v2.4 `STRICT F7` Technical Gate ([analyzer.py](./scripts/analyzer.py))**
    ```bash
-   python3 .agents/skills/nse-stock-analyzer/scripts/analyzer.py \
+   python3 -B .agents/skills/nse-stock-analyzer/scripts/analyzer.py \
      --nifty NIFTY50.json --vix INDIAVIX.json \
      --capital 500000 --risk-pct 1.0 --max-alloc-pct 20.0 \
      STOCK1.json STOCK2.json
@@ -86,28 +85,28 @@ equities (`Nifty 50` + `Nifty Next 50`) using zero-dependency Python 3 scripts:
    - `WATCH_EARLY` — `RSI(14) ∈ (32, 38]` and `<= -2.5%` vs 20-DMA (eligible regime/trend).
    - `NO_TRADE` — Otherwise does not meet entry criteria.
 
-5. **Fundamental Veto + Portfolio Caps + Trailing-Stop Exit**
+5. **Fundamental Veto + Portfolio Caps + Trailing-Stop Exit (`+1.0%` BE)**
    - Manual check: positive PAT/OCF, manageable D/E, stable promoter holding, no earnings within 3 trading days.
    - **Position sizing cap:** `min(1% risk × regime_mult / (2 × ATR14), 20% capital × regime_mult / Entry)`. Lines hitting the allocation cap are marked `*` in CLI output.
-   - **Portfolio cap:** **Max 5 concurrent positions** (max 1 per sector; park idle cash in liquid funds / arbitrage funds).
+   - **Portfolio cap:** **Max 5 concurrent positions**, **max 1 per NSE industry**, and **max 1 per business group / conglomerate** (e.g., do not stack Adani, Tata, or Bajaj group names simultaneously). **Always park idle cash in liquid/arbitrage funds** (or `NIFTYBEES` if targeting full equity beta).
    - **Trailing-Stop Exit (default):**
-     - Recalculate `InitSL`, `BE(+6%)`, and `Qty` from the actual `T+1` open fill price.
+     - Recalculate `InitSL`, `BE(+6%)`, `breakeven_floor` (`+1.0%`), and `Qty` from the actual `T+1` open fill price.
      - Initial `SL`: `Entry - 2.0 × ATR(14)` (place broker GTT immediately at entry).
-     - Arm **breakeven floor (`+0.2%`)** once price hits **`+6%`** (`breakeven_trigger`). *(Note: at `60 bps` round-trip costs, a `+0.2%` floor nets `~-0.4%`, reducing win rate vs gross.)*
+     - Arm **`breakeven_floor` (`+1.0%`)** once price hits **`+6%`** (`breakeven_trigger`). *(Clears `60 bps` round-trip delivery costs at `30 bps/side`.)*
      - Trail `SL` daily at **`max(SL, highest_high - 2.0 × ATR(14))`** (max hold **`60` trading days**).
 
 ## 3. Backtesting Commands
 
 ```bash
 # Ad-hoc trade-level + 5-slot portfolio backtest on local JSON files
-python3 .agents/skills/nse-stock-analyzer/scripts/backtest.py \
+python3 -B .agents/skills/nse-stock-analyzer/scripts/backtest.py \
   --nifty NIFTY50.json --vix INDIAVIX.json --slippage-bps 30 STOCK1.json STOCK2.json
 
-# Full reproducible 10-year Nifty 50 / Next 50 / Midcap 150 study (auto-fetches & caches)
-python3 .agents/skills/nse-stock-analyzer/scripts/backtest_10y.py --out-json /tmp/backtest_10y_v22.json
+# Full reproducible 10-year survivorship-free Point-in-Time study (auto-fetches & caches)
+python3 -B .agents/skills/nse-stock-analyzer/scripts/backtest_10y.py --out-json /tmp/backtest_10y_v24.json
 ```
 
-See [backtest-report.md](./references/backtest-report.md) for all 4 verified tables, methodology fixes, exit breakdowns, and out-of-sample cautions.
+See [backtest-report.md](./references/backtest-report.md) for all 4 verified v2.4 tables, survivorship-bias quantification, circuit/delisting diagnostics, and limitations.
 
 ## 4. Validation Checklist (Before Responding)
 
@@ -115,5 +114,5 @@ See [backtest-report.md](./references/backtest-report.md) for all 4 verified tab
 - Confirm `bars >= 200` for every candidate evaluated (do not override `SKIP_INSUFFICIENT_HISTORY`).
 - Confirm corporate actions were checked (especially on any `ca_warning` or `REJECT_CA_DATA`).
 - Verify fundamental veto items (PAT/OCF, D/E, promoter holding, earnings blackout >= 3 days).
-- Verify capped position sizing (`alloc_pct <= 20%`, max 5 open slots, max 1 per sector) and remind the user to recalculate stop/qty at actual `T+1` open.
+- Verify capped position sizing (`alloc_pct <= 20%`, max 5 open slots, max 1 per NSE industry **and** business group) and cite both `breakeven_trigger` (`+6%`) and `breakeven_floor` (`+1.0%`) to recalculate at actual `T+1` open.
 - Include the educational/research-only disclaimer.

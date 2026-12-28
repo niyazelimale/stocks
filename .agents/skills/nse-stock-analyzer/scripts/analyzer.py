@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-NSE Stock Analyzer v2.2 (Zero-dependency Python 3)
+NSE Stock Analyzer v2.4 (Zero-dependency Python 3)
 
-Disciplined multi-gate scanner for NSE Large-Cap equities (Nifty 50 + Nifty Next 50)
+Disciplined multi-gate scanner for NSE Large-Cap equities (Nifty 100 primary; Nifty 50 low-DD option)
 using STRICT F7 mean-reversion entries and ATR trailing-stop risk management.
 
 Hard Gates (in order):
@@ -25,7 +25,7 @@ Hard Gates (in order):
        - WATCH_EARLY:     RSI(14) in (32, 38], <= -2.5% vs 20-DMA (in eligible regime/trend)
   5. Risk, Position Sizing & Trailing-Stop Exit Plan:
        - Initial Stop-Loss: Entry - 2.0 * ATR(14)
-       - Breakeven floor (+0.2%) armed once price hits +6%
+       - Breakeven floor (+1.0%) armed once price hits +6% (clears 60 bps RT costs)
        - Daily trailing stop: max(SL, highest_high - 2.0 * ATR(14)), max hold 60 trading days
        - Position size: min(1% risk * mult / (2 * ATR), 20% alloc cap * mult / Entry)
        - Regime multipliers: PANIC 1.0x, BULL 1.0x, SIDEWAYS 0.75x, BEAR 0.5x
@@ -249,7 +249,7 @@ def assess_regime(
             notes.append(w)
             warnings.append(w)
 
-    # v2.2 sizing (10-year Nifty 100 + STRICT F7 + Trailing Stop)
+    # v2.4 sizing (True Point-in-Time Nifty 100 + STRICT F7 + Trailing Stop)
     if vix_close is not None and vix_close >= 25.0:
         reg, mult = "PANIC_OPPORTUNITY", 1.0
     elif sma200 is not None and c < sma200 and c < sma50:
@@ -279,6 +279,8 @@ def analyze_stock(
     capital: float = 500000.0,
     risk_pct: float = 1.0,
     max_alloc_pct: float = 20.0,
+    be_trigger_pct: float = 6.0,
+    be_floor_pct: float = 1.0,
     as_of: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     sub = [r for r in rows if not as_of or r["date"] <= as_of]
@@ -361,9 +363,10 @@ def analyze_stock(
     anti_chase = (rsi is not None and rsi > 50.0) or (vs_sma20 > 0.0)
     oversold_zone = (rsi is not None and 22.0 <= rsi <= 32.0) and (vs_sma20 <= -3.5)
 
-    # Risk & Exit Plan (v2.2: 2.0x ATR initial SL, BE at +6%, trail peak - 2.0x ATR, 60d max)
+    # Risk & Exit Plan (v2.4: 2.0x ATR initial SL, BE armed at +be_trigger_pct -> +be_floor_pct, trail peak - 2.0x ATR, 60d max)
     stop_loss = round(max(c - 2.0 * atr, 0.01), 2)
-    breakeven_trigger = round(c * 1.06, 2)
+    breakeven_trigger = round(c * (1.0 + be_trigger_pct / 100.0), 2)
+    breakeven_floor = round(c * (1.0 + be_floor_pct / 100.0), 2)
     target_1 = round(max(sma20, c * 1.08), 2)
     target_2 = round(c * 1.15, 2)
     risk_per_share = max(c - stop_loss, 0.01)
@@ -403,7 +406,7 @@ def analyze_stock(
         reasons.append(f"CA warning: {ca_warning}")
     score = min(score, 100)
 
-    # v2.2 Hard Verdict Ladder (10 branches)
+    # v2.4 Hard Verdict Ladder (10 branches)
     if ca_flag:
         verdict = "REJECT_CA_DATA"
     elif anti_chase:
@@ -450,6 +453,7 @@ def analyze_stock(
         "verdict": verdict,
         "stop_loss": stop_loss,
         "breakeven_trigger": breakeven_trigger,
+        "breakeven_floor": breakeven_floor,
         "target_1_mean": target_1,
         "target_2_swing": target_2,
         "rr_t1": rr_t1,
@@ -517,14 +521,15 @@ def print_report(
     print()
     print(
         "Note: InitSL, BE(+6%), and Qty are EOD estimates; recalculate on actual T+1 open fill. "
-        "Trail daily at max(SL, highest_high - 2.0*ATR14) once +6% arms the +0.2% breakeven floor "
-        "(max hold 60 trading days). '*' = capped by --max-alloc-pct."
+        "Trail daily at max(SL, highest_high - 2.0*ATR14) once +6% arms the +1.0% breakeven_floor "
+        "(max hold 60 trading days; cap 5 slots, max 1 per sector & business group). "
+        "'*' = capped by --max-alloc-pct."
     )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="NSE Stock Analyzer v2.2 (Nifty 100 STRICT F7 + Trailing Stop)"
+        description="NSE Stock Analyzer v2.4 (Nifty 100 STRICT F7 + Trailing Stop, +1.0% BE)"
     )
     parser.add_argument("files", nargs="+", help="Stock history JSON files")
     parser.add_argument("--nifty", default=None, help="Nifty 50 history JSON file")

@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """
-Shared v2.2 Walk-Forward & Chronological Portfolio Backtester (Zero-dependency Python 3)
+Shared v2.4 Walk-Forward & Chronological Portfolio Backtester (Zero-dependency Python 3)
 
 Execution rules (conservative, zero look-ahead):
   - Signal on day T close -> enter at day T+1 OPEN * (1 + slippage)
+  - Blocks entries on locked NSE circuit bars (high == low and |move| >= 4%)
   - Exit loop begins on entry day (T+1) with stop-loss checked FIRST
+  - Defers stop-loss / time-stop exits on locked lower-circuit bars until unlocked
   - Gap-down stop fills at min(stop_px, open_px) * (1 - slippage)
-  - Exit slippage applied on ALL exits including TIME_STOP
+  - Exit slippage applied on ALL exits including TIME_STOP & DELISTED_OR_HALTED
   - Nifty 50 benchmark aligned from T+1 OPEN to exit-date CLOSE
   - Default friction: 30 bps/side (60 bps round-trip; covers NSE STT + charges + slip)
+  - Default breakeven floor: +1.0% armed at +6.0% (clears 60 bps round-trip cost)
+  - Indian excess Sharpe computed using Rf = 6.0% (liquid fund / T-bill rate)
 
-Compares trade-level tiers AND runs a true day-by-day chronological 5-slot portfolio
-simulation (max 1 per sector, 1% risk / 20% alloc cap, regime multipliers).
+Supports point-in-time dynamic index membership intervals, delisting/halt exits
+(>= 5 consecutive missed trading days), and NIFTYBEES idle-cash overlay mode.
 
 Usage:
   python3 backtest.py --nifty NIFTY50.json --vix INDIAVIX.json STOCK1.json STOCK2.json
@@ -30,9 +34,34 @@ from typing import Any, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyzer import load_series
 
+_DEFAULT_RF_ANNUAL = 0.06
+_LOCKED_CIRCUIT_PCT = 0.04
+_DELIST_MISS_LIMIT = 5
+
+
+def _is_locked_circuit(h: float, l: float, ref_px: float, prev_c: float) -> bool:
+    return h == l and prev_c > 0 and abs(ref_px / prev_c - 1.0) >= _LOCKED_CIRCUIT_PCT
+
+
+def _is_locked_down(h: float, l: float, c: float, prev_c: float) -> bool:
+    return h == l and prev_c > 0 and c <= prev_c * (1.0 - _LOCKED_CIRCUIT_PCT)
+
+
+def _is_member(
+    sym: str,
+    dt: str,
+    membership_intervals: Optional[Dict[str, List[Tuple[str, str]]]],
+) -> bool:
+    if membership_intervals is None:
+        return True
+    for vf, vt in membership_intervals.get(sym, ()):
+        if vf <= dt <= vt:
+            return True
+    return False
+
 
 def precompute_indicators(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Precompute O(N) indicators matching analyzer.py v2.2 conventions."""
+    """Precompute O(N) indicators matching analyzer.py v2.4 conventions."""
     n = len(rows)
     dates = [r["date"] for r in rows]
     opens = [float(r["open"]) for r in rows]
@@ -90,17 +119,17 @@ def precompute_indicators(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             al = (al * 13.0 + max(-diff, 0.0)) / 14.0
             rsi14[i] = 100.0 if al == 0 else round(100.0 - 100.0 / (1.0 + ag / al), 1)
 
-    # Wilder ATR(14)
+    # Wilder ATR(14), rounded to 2 decimals to match analyzer.py
     if n >= 15:
         trs = [
             max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
             for i in range(1, n)
         ]
         atr = sum(trs[:14]) / 14.0
-        atr14[14] = round(atr, 4)
+        atr14[14] = round(atr, 2)
         for i in range(15, n):
             atr = (atr * 13.0 + trs[i - 1]) / 14.0
-            atr14[i] = round(atr, 4)
+            atr14[i] = round(atr, 2)
 
     # Rolling 200-bar corporate-action distortion flag matching analyzer.py
     bad_close_pref = [0] * (n + 1)
@@ -207,7 +236,7 @@ def evaluate_signal(
     i: int,
     reg_name: str,
     vix_val: Optional[float],
-    mode: str = "V2_2_STRICT_F7",
+    mode: str = "STRICT_F7",
 ) -> Optional[Dict[str, Any]]:
     if ind["ca_flag_200"][i]:
         return None
@@ -245,7 +274,7 @@ def evaluate_signal(
             return None
         oversold_hit = 22.0 <= r14 <= 32.0
         is_panic_score = is_panic_22
-    elif mode == "V2_2_STRICT_F7":
+    elif mode in ("STRICT_F7", "V2_2_STRICT_F7"):
         if reg_name == "BULL_RISK_ON" and is_downtrend:
             return None
         if s200 is None and not is_panic_25:
@@ -260,7 +289,7 @@ def evaluate_signal(
         raise ValueError(f"Unknown signal mode: {mode}")
 
     va20 = ind["vol_avg20"][i]
-    vol_ratio = (ind["volumes"][i] / va20) if (va20 and va20 > 0) else 1.0
+    vol_ratio = round(ind["volumes"][i] / va20, 2) if (va20 and va20 > 0) else 1.0
     score = 0
     if is_panic_score:
         score += 35
@@ -286,10 +315,14 @@ def simulate_symbol_trades(
     symbol: str,
     ind: Dict[str, Any],
     regime_info: Dict[str, Any],
-    mode: str = "V2_2_STRICT_F7",
+    mode: str = "STRICT_F7",
     exit_mode: str = "TRAILING",
     weekly: bool = False,
     slippage_bps: float = 30.0,
+    be_trigger_pct: float = 6.0,
+    be_floor_pct: float = 1.0,
+    block_locked_circuit: bool = True,
+    membership_intervals: Optional[Dict[str, List[Tuple[str, str]]]] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     cooldown: int = 5,
@@ -312,6 +345,9 @@ def simulate_symbol_trades(
     vix_by_date = regime_info["vix_by_date"]
 
     slip = slippage_bps / 10000.0
+    be_trig_mult = 1.0 + be_trigger_pct / 100.0
+    be_floor_mult = 1.0 + be_floor_pct / 100.0
+
     trades: List[Dict[str, Any]] = []
     i = 199  # first bar where 200-DMA is available
 
@@ -325,11 +361,19 @@ def simulate_symbol_trades(
         if weekly and dtmod.date.fromisoformat(dt).weekday() != 4:
             i += 1
             continue
+        if not _is_member(symbol, dt, membership_intervals):
+            i += 1
+            continue
 
         reg_name = regime_by_date.get(dt, "SIDEWAYS_NEUTRAL")
         vx = vix_by_date.get(dt)
         sig = evaluate_signal(ind, i, reg_name, vx, mode=mode)
         if not sig:
+            i += 1
+            continue
+
+        # Block entry on locked NSE circuit bar (cannot fill)
+        if block_locked_circuit and _is_locked_circuit(highs[i + 1], lows[i + 1], opens[i + 1], closes[i]):
             i += 1
             continue
 
@@ -346,46 +390,74 @@ def simulate_symbol_trades(
 
         max_hold = max_hold_fixed if exit_mode == "FIXED" else max_hold_trail
         last_j = min(i + 1 + max_hold, n - 1)
+        max_end_j = n - 1
         if end_date:
             while last_j > i + 1 and dates[last_j] > end_date:
                 last_j -= 1
+            while max_end_j > last_j and dates[max_end_j] > end_date:
+                max_end_j -= 1
 
         ex_idx = last_j
         ex_px = closes[last_j] * (1.0 - slip)
         reason = "TIME_STOP"
 
         if exit_mode == "FIXED":
-            for j in range(i + 1, last_j + 1):
-                if lows[j] <= init_sl:
+            j = i + 1
+            exited = False
+            while j <= max_end_j:
+                locked_down = block_locked_circuit and j > 0 and _is_locked_down(highs[j], lows[j], closes[j], closes[j - 1])
+                if not locked_down and lows[j] <= init_sl:
                     fill = min(init_sl, opens[j])
                     ex_idx, ex_px, reason = j, fill * (1.0 - slip), "STOP_LOSS"
+                    exited = True
                     break
-                if highs[j] >= t1:
+                if highs[j] >= t1 and not locked_down:
                     ex_idx, ex_px, reason = j, t1 * (1.0 - slip), "TARGET_1"
+                    exited = True
                     break
-                if rsi14[j] is not None and rsi14[j] >= 60.0:
+                if rsi14[j] is not None and rsi14[j] >= 60.0 and not locked_down:
                     ex_idx, ex_px, reason = j, closes[j] * (1.0 - slip), "RSI60_EXIT"
+                    exited = True
                     break
+                if j >= last_j and not locked_down:
+                    ex_idx, ex_px, reason = j, closes[j] * (1.0 - slip), "TIME_STOP"
+                    exited = True
+                    break
+                j += 1
+            if not exited:
+                ex_idx, ex_px, reason = max_end_j, closes[max_end_j] * (1.0 - slip), "TIME_STOP"
             sr = (ex_px / ep - 1.0) * 100.0
         elif exit_mode == "TRAILING":
             sl = init_sl
             peak = ep
             armed = False
-            for j in range(i + 1, last_j + 1):
-                if lows[j] <= sl:
+            j = i + 1
+            exited = False
+            while j <= max_end_j:
+                locked_down = block_locked_circuit and j > 0 and _is_locked_down(highs[j], lows[j], closes[j], closes[j - 1])
+                if lows[j] <= sl and not locked_down:
                     fill = min(sl, opens[j])
                     ex_idx = j
                     ex_px = fill * (1.0 - slip)
                     reason = "TRAIL_STOP" if armed else "STOP_LOSS"
+                    exited = True
                     break
-                if highs[j] > peak:
-                    peak = highs[j]
-                if not armed and peak >= ep * 1.06:
-                    armed = True
-                    sl = max(sl, ep * 1.002)
-                if armed:
-                    cur_atr = atr14[j] if (atr14[j] and atr14[j] > 0) else atr_i
-                    sl = max(sl, peak - 2.0 * cur_atr)
+                if not locked_down:
+                    if highs[j] > peak:
+                        peak = highs[j]
+                    if not armed and peak >= ep * be_trig_mult:
+                        armed = True
+                        sl = max(sl, ep * be_floor_mult)
+                    if armed:
+                        cur_atr = atr14[j] if (atr14[j] and atr14[j] > 0) else atr_i
+                        sl = max(sl, peak - 2.0 * cur_atr)
+                if j >= last_j and not locked_down:
+                    ex_idx, ex_px, reason = j, closes[j] * (1.0 - slip), "TIME_STOP"
+                    exited = True
+                    break
+                j += 1
+            if not exited:
+                ex_idx, ex_px, reason = max_end_j, closes[max_end_j] * (1.0 - slip), "TIME_STOP"
             sr = (ex_px / ep - 1.0) * 100.0
         elif exit_mode == "HYBRID":
             half1_ret: Optional[float] = None
@@ -393,8 +465,10 @@ def simulate_symbol_trades(
             sl = init_sl
             peak = ep
             t1_hit = False
-            for j in range(i + 1, last_j + 1):
-                if lows[j] <= sl:
+            j = i + 1
+            while j <= max_end_j:
+                locked_down = block_locked_circuit and j > 0 and _is_locked_down(highs[j], lows[j], closes[j], closes[j - 1])
+                if lows[j] <= sl and not locked_down:
                     fill = min(sl, opens[j])
                     px = fill * (1.0 - slip)
                     if not t1_hit:
@@ -406,21 +480,28 @@ def simulate_symbol_trades(
                     ex_idx = j
                     ex_px = px
                     break
-                if highs[j] > peak:
-                    peak = highs[j]
-                if not t1_hit and highs[j] >= t1:
-                    t1_hit = True
-                    half1_ret = ((t1 * (1.0 - slip)) / ep - 1.0) * 100.0
-                    sl = max(sl, ep * 1.002)
-                if t1_hit:
-                    cur_atr = atr14[j] if (atr14[j] and atr14[j] > 0) else atr_i
-                    sl = max(sl, peak - 2.0 * cur_atr)
+                if not locked_down:
+                    if highs[j] > peak:
+                        peak = highs[j]
+                    if not t1_hit and highs[j] >= t1:
+                        t1_hit = True
+                        half1_ret = ((t1 * (1.0 - slip)) / ep - 1.0) * 100.0
+                        sl = max(sl, ep * be_floor_mult)
+                    if t1_hit:
+                        cur_atr = atr14[j] if (atr14[j] and atr14[j] > 0) else atr_i
+                        sl = max(sl, peak - 2.0 * cur_atr)
+                if j >= last_j and not locked_down:
+                    ex_idx = j
+                    break
+                j += 1
             if half2_ret is None:
-                px = closes[last_j] * (1.0 - slip)
+                ex_idx = min(ex_idx, max_end_j)
+                px = closes[ex_idx] * (1.0 - slip)
                 r_end = (px / ep - 1.0) * 100.0
                 if half1_ret is None:
                     half1_ret = r_end
                 half2_ret = r_end
+                ex_px = px
                 reason = "HYBRID_TIME" if t1_hit else "TIME_STOP"
             sr = 0.5 * half1_ret + 0.5 * half2_ret
         else:
@@ -497,6 +578,7 @@ def summarize(label: str, trades: List[Dict[str, Any]]) -> Dict[str, Any]:
                 "STOP_LOSS",
                 "TRAIL_STOP",
                 "TIME_STOP",
+                "DELISTED_OR_HALTED",
                 "HYBRID_T1_TRAIL",
                 "HYBRID_TIME",
             )
@@ -505,25 +587,46 @@ def summarize(label: str, trades: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def compute_curve_stats(dates: List[str], values: List[float]) -> Dict[str, Any]:
-    if len(dates) < 2 or len(values) < 2 or values[0] <= 0:
+def compute_curve_stats(
+    dates: List[str],
+    values: List[float],
+    initial_value: Optional[float] = None,
+    rf_annual: float = _DEFAULT_RF_ANNUAL,
+) -> Dict[str, Any]:
+    if len(dates) < 2 or len(values) < 2:
         return {
             "total_return_pct": 0.0,
             "cagr_pct": 0.0,
             "max_dd_pct": 0.0,
+            "ann_vol_pct": 0.0,
             "sharpe": 0.0,
+            "sharpe_rf0": 0.0,
+            "calmar": 0.0,
+            "yearly_returns": {},
+        }
+    base = float(initial_value) if initial_value is not None else float(values[0])
+    if base <= 0:
+        return {
+            "total_return_pct": 0.0,
+            "cagr_pct": 0.0,
+            "max_dd_pct": 0.0,
+            "ann_vol_pct": 0.0,
+            "sharpe": 0.0,
+            "sharpe_rf0": 0.0,
             "calmar": 0.0,
             "yearly_returns": {},
         }
 
-    total_ret = (values[-1] / values[0] - 1.0) * 100.0
+    total_ret = (values[-1] / base - 1.0) * 100.0
     days = (dtmod.date.fromisoformat(dates[-1]) - dtmod.date.fromisoformat(dates[0])).days
     years = max(days / 365.25, 1e-6)
-    cagr = ((values[-1] / values[0]) ** (1.0 / years) - 1.0) * 100.0 if values[-1] > 0 else -100.0
+    cagr = ((values[-1] / base) ** (1.0 / years) - 1.0) * 100.0 if values[-1] > 0 else -100.0
 
-    peak = values[0]
+    peak = base
     max_dd = 0.0
     daily_rets: List[float] = []
+    if abs(values[0] - base) > 1e-9:
+        daily_rets.append(values[0] / base - 1.0)
     for i, v in enumerate(values):
         peak = max(peak, v)
         if peak > 0:
@@ -535,16 +638,26 @@ def compute_curve_stats(dates: List[str], values: List[float]) -> Dict[str, Any]
         mean_r = sum(daily_rets) / len(daily_rets)
         var = sum((r - mean_r) ** 2 for r in daily_rets) / (len(daily_rets) - 1)
         std_r = math.sqrt(var)
-        sharpe = (mean_r / std_r) * math.sqrt(252.0) if std_r > 0 else 0.0
+        ann_vol = std_r * math.sqrt(252.0) * 100.0
+        sharpe_rf0 = (mean_r / std_r) * math.sqrt(252.0) if std_r > 1e-8 else 0.0
+
+        daily_rf = (1.0 + rf_annual) ** (1.0 / 252.0) - 1.0
+        ex = [r - daily_rf for r in daily_rets]
+        mean_ex = sum(ex) / len(ex)
+        var_ex = sum((x - mean_ex) ** 2 for x in ex) / (len(ex) - 1)
+        std_ex = math.sqrt(var_ex)
+        sharpe = (mean_ex / std_ex) * math.sqrt(252.0) if std_ex > 1e-8 else 0.0
     else:
+        ann_vol = 0.0
+        sharpe_rf0 = 0.0
         sharpe = 0.0
 
     calmar = (cagr / abs(max_dd)) if max_dd < 0 else 0.0
 
     yearly: Dict[str, float] = {}
-    prev_yr_end = values[0]
+    prev_yr_end = base
     cur_yr = dates[0][:4]
-    last_val = values[0]
+    last_val = base
     for d, v in zip(dates, values):
         yr = d[:4]
         if yr != cur_yr:
@@ -560,9 +673,57 @@ def compute_curve_stats(dates: List[str], values: List[float]) -> Dict[str, Any]
         "total_return_pct": round(total_ret, 2),
         "cagr_pct": round(cagr, 2),
         "max_dd_pct": round(max_dd, 2),
+        "ann_vol_pct": round(ann_vol, 2),
         "sharpe": round(sharpe, 2),
+        "sharpe_rf0": round(sharpe_rf0, 2),
         "calmar": round(calmar, 2),
         "yearly_returns": yearly,
+    }
+
+
+def simulate_passive_mix(
+    dates: List[str],
+    nifty_close_map: Dict[str, float],
+    eq_weight: float,
+    initial_capital: float = 500000.0,
+    div_annual_yield: float = 0.0,
+    liq_annual_rate: float = 0.06,
+    rf_annual: float = _DEFAULT_RF_ANNUAL,
+    label: str = "PASSIVE_MIX",
+) -> Dict[str, Any]:
+    """Annually rebalanced passive benchmark combining Nifty 50 (+div proxy) and liquid fund."""
+    if not dates:
+        return {"label": label, "final_equity": round(initial_capital, 2)}
+    daily_liq = (1.0 + liq_annual_rate) ** (1.0 / 252.0) - 1.0 if liq_annual_rate > 0 else 0.0
+    daily_div = (1.0 + div_annual_yield) ** (1.0 / 252.0) - 1.0 if div_annual_yield > 0 else 0.0
+
+    eq_amt = initial_capital * eq_weight
+    liq_amt = initial_capital * (1.0 - eq_weight)
+    values = [initial_capital]
+    cur_yr = dates[0][:4]
+    prev_nc = nifty_close_map[dates[0]]
+
+    for i in range(1, len(dates)):
+        d = dates[i]
+        nc = nifty_close_map[d]
+        if prev_nc > 0:
+            eq_amt *= (nc / prev_nc) * (1.0 + daily_div)
+        prev_nc = nc
+        liq_amt *= 1.0 + daily_liq
+        tot = eq_amt + liq_amt
+        if d[:4] != cur_yr:
+            eq_amt = tot * eq_weight
+            liq_amt = tot * (1.0 - eq_weight)
+            cur_yr = d[:4]
+        values.append(tot)
+
+    stats = compute_curve_stats(dates, values, initial_value=initial_capital, rf_annual=rf_annual)
+    return {
+        "label": label,
+        "initial_capital": round(initial_capital, 2),
+        "final_equity": round(values[-1], 2),
+        "avg_deployed_pct": round(eq_weight * 100.0, 1),
+        **stats,
     }
 
 
@@ -570,7 +731,7 @@ def simulate_portfolio(
     universe: Dict[str, Dict[str, Any]],
     sector_map: Dict[str, str],
     regime_info: Dict[str, Any],
-    mode: str = "V2_2_STRICT_F7",
+    mode: str = "STRICT_F7",
     exit_mode: str = "TRAILING",
     initial_capital: float = 500000.0,
     max_slots: int = 5,
@@ -578,7 +739,14 @@ def simulate_portfolio(
     risk_pct: float = 1.0,
     max_alloc_pct: float = 20.0,
     slippage_bps: float = 30.0,
+    be_trigger_pct: float = 6.0,
+    be_floor_pct: float = 1.0,
     idle_annual_rate: float = 0.0,
+    idle_mode: str = "FIXED_RATE",
+    etf_switch_bps: float = 10.0,
+    rf_annual: float = _DEFAULT_RF_ANNUAL,
+    block_locked_circuit: bool = True,
+    membership_intervals: Optional[Dict[str, List[Tuple[str, str]]]] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     cooldown: int = 5,
@@ -588,6 +756,7 @@ def simulate_portfolio(
 ) -> Dict[str, Any]:
     """Chronological day-by-day mark-to-market portfolio simulation."""
     nifty_dates = regime_info["nifty_dates"]
+    nifty_close_map = regime_info["nifty_close_map"]
     regime_by_date = regime_info["regime_by_date"]
     mult_by_date = regime_info["mult_by_date"]
     vix_by_date = regime_info["vix_by_date"]
@@ -600,10 +769,13 @@ def simulate_portfolio(
         return {"label": label, "executed_trades": 0}
 
     slip = slippage_bps / 10000.0
+    etf_slip = (etf_switch_bps / 10000.0) if idle_mode == "NIFTY_OVERLAY" else 0.0
+    be_trig_mult = 1.0 + be_trigger_pct / 100.0
+    be_floor_mult = 1.0 + be_floor_pct / 100.0
     max_hold = max_hold_fixed if exit_mode == "FIXED" else max_hold_trail
     daily_idle = (1.0 + idle_annual_rate) ** (1.0 / 252.0) - 1.0 if idle_annual_rate > 0 else 0.0
 
-    cash = initial_capital
+    cash = float(initial_capital)
     open_positions: Dict[str, Dict[str, Any]] = {}
     cooldown_until_idx: Dict[str, int] = {}
     pending_entries: List[Dict[str, Any]] = []
@@ -611,6 +783,9 @@ def simulate_portfolio(
 
     skipped_slot_cap = 0
     skipped_sector_cap = 0
+    skipped_circuit = 0
+    circuit_delayed_exits = 0
+    delisted_exits = 0
     eq_dates: List[str] = []
     eq_values: List[float] = []
     deployed_sum = 0.0
@@ -619,13 +794,18 @@ def simulate_portfolio(
     symbols_sorted = sorted(universe.keys())
 
     for day_i, d in enumerate(trading_dates):
-        # 1. Idle cash yield
-        if daily_idle > 0 and cash > 0:
-            cash *= 1.0 + daily_idle
+        # 1. Idle cash yield / Nifty ETF overlay (ONLY for day_i > 0 — fixes Day-0 bug!)
+        if day_i > 0 and cash > 0:
+            if idle_mode == "NIFTY_OVERLAY":
+                prev_nc = nifty_close_map[trading_dates[day_i - 1]]
+                cur_nc = nifty_close_map[d]
+                if prev_nc > 0:
+                    cash *= cur_nc / prev_nc
+            elif daily_idle > 0:
+                cash *= 1.0 + daily_idle
 
         # 2. Execute previous-day close signals at today's OPEN
         if pending_entries:
-            # Mark-to-market equity before new entries using today's open (or last close)
             mtm_pos = 0.0
             for sym, pos in open_positions.items():
                 ind_s = universe[sym]
@@ -655,7 +835,14 @@ def simulate_portfolio(
                     skipped_sector_cap += 1
                     continue
 
-                ep = ind_s["opens"][idx_s] * (1.0 + slip)
+                o_raw = ind_s["opens"][idx_s]
+                h_raw = ind_s["highs"][idx_s]
+                l_raw = ind_s["lows"][idx_s]
+                if block_locked_circuit and _is_locked_circuit(h_raw, l_raw, o_raw, sig["prev_close"]):
+                    skipped_circuit += 1
+                    continue
+
+                ep = o_raw * (1.0 + slip)
                 if ep <= 0:
                     continue
                 init_sl = ep - 2.0 * sig["atr"]
@@ -666,12 +853,14 @@ def simulate_portfolio(
                 risk_per_share = ep - init_sl
                 qty_risk = int((equity_open * (risk_pct / 100.0) * mult) // risk_per_share)
                 qty_alloc = int((equity_open * (max_alloc_pct / 100.0) * mult) // ep)
-                qty_cash = int(cash // ep)
+                avail_cash = cash * (1.0 - etf_slip) if etf_slip > 0 else cash
+                qty_cash = int(avail_cash // ep)
                 qty = min(qty_risk, qty_alloc, qty_cash)
                 if qty <= 0:
                     continue
 
-                cash -= qty * ep
+                cash_debit = (qty * ep) / (1.0 - etf_slip) if etf_slip > 0 else (qty * ep)
+                cash -= cash_debit
                 open_positions[sym] = {
                     "symbol": sym,
                     "sector": sec,
@@ -684,7 +873,8 @@ def simulate_portfolio(
                     "armed": False,
                     "atr_entry": sig["atr"],
                     "bars_held": 0,
-                    "last_close": ind_s["opens"][idx_s],
+                    "missing_bars": 0,
+                    "last_close": o_raw,
                     "regime": sig["regime"],
                 }
                 sector_counts[sec] = sector_counts.get(sec, 0) + 1
@@ -696,12 +886,38 @@ def simulate_portfolio(
             ind_s = universe[sym]
             idx_s = ind_s["date_to_idx"].get(d)
             if idx_s is None:
+                pos["missing_bars"] += 1
+                if pos["missing_bars"] >= _DELIST_MISS_LIMIT:
+                    ex_px = pos["last_close"] * (1.0 - slip)
+                    proceeds = pos["qty"] * ex_px
+                    cost = pos["qty"] * pos["entry_px"]
+                    cash += proceeds * (1.0 - etf_slip) if etf_slip > 0 else proceeds
+                    closed_trades.append({
+                        "symbol": sym,
+                        "sector": pos["sector"],
+                        "year": pos["entry_date"][:4],
+                        "entry_date": pos["entry_date"],
+                        "exit_date": d,
+                        "hold_days": pos["bars_held"],
+                        "qty": pos["qty"],
+                        "entry_px": round(pos["entry_px"], 2),
+                        "exit_px": round(ex_px, 2),
+                        "pnl_inr": round(proceeds - cost, 2),
+                        "stock_ret_pct": round((ex_px / pos["entry_px"] - 1.0) * 100.0, 2),
+                        "regime": pos["regime"],
+                        "exit_reason": "DELISTED_OR_HALTED",
+                    })
+                    del open_positions[sym]
+                    delisted_exits += 1
                 continue
 
+            pos["missing_bars"] = 0
             o_px = ind_s["opens"][idx_s]
             h_px = ind_s["highs"][idx_s]
             l_px = ind_s["lows"][idx_s]
             c_px = ind_s["closes"][idx_s]
+            prev_c_bar = ind_s["closes"][idx_s - 1] if idx_s > 0 else pos["last_close"]
+            locked_down = block_locked_circuit and _is_locked_down(h_px, l_px, c_px, prev_c_bar)
             pos["last_close"] = c_px
 
             ex_px: Optional[float] = None
@@ -709,41 +925,54 @@ def simulate_portfolio(
 
             if exit_mode == "TRAILING":
                 if l_px <= pos["sl"]:
-                    ex_px = min(pos["sl"], o_px) * (1.0 - slip)
-                    reason = "TRAIL_STOP" if pos["armed"] else "STOP_LOSS"
+                    if locked_down:
+                        circuit_delayed_exits += 1
+                    else:
+                        ex_px = min(pos["sl"], o_px) * (1.0 - slip)
+                        reason = "TRAIL_STOP" if pos["armed"] else "STOP_LOSS"
                 else:
-                    if h_px > pos["peak"]:
-                        pos["peak"] = h_px
-                    if not pos["armed"] and pos["peak"] >= pos["entry_px"] * 1.06:
-                        pos["armed"] = True
-                        pos["sl"] = max(pos["sl"], pos["entry_px"] * 1.002)
-                    if pos["armed"]:
-                        cur_atr = ind_s["atr14"][idx_s]
-                        atr_use = cur_atr if (cur_atr and cur_atr > 0) else pos["atr_entry"]
-                        pos["sl"] = max(pos["sl"], pos["peak"] - 2.0 * atr_use)
+                    if not locked_down:
+                        if h_px > pos["peak"]:
+                            pos["peak"] = h_px
+                        if not pos["armed"] and pos["peak"] >= pos["entry_px"] * be_trig_mult:
+                            pos["armed"] = True
+                            pos["sl"] = max(pos["sl"], pos["entry_px"] * be_floor_mult)
+                        if pos["armed"]:
+                            cur_atr = ind_s["atr14"][idx_s]
+                            atr_use = cur_atr if (cur_atr and cur_atr > 0) else pos["atr_entry"]
+                            pos["sl"] = max(pos["sl"], pos["peak"] - 2.0 * atr_use)
                     if pos["bars_held"] >= max_hold:
-                        ex_px = c_px * (1.0 - slip)
-                        reason = "TIME_STOP"
+                        if locked_down:
+                            circuit_delayed_exits += 1
+                        else:
+                            ex_px = c_px * (1.0 - slip)
+                            reason = "TIME_STOP"
             elif exit_mode == "FIXED":
                 if l_px <= pos["sl"]:
-                    ex_px = min(pos["sl"], o_px) * (1.0 - slip)
-                    reason = "STOP_LOSS"
-                elif h_px >= pos["t1"]:
+                    if locked_down:
+                        circuit_delayed_exits += 1
+                    else:
+                        ex_px = min(pos["sl"], o_px) * (1.0 - slip)
+                        reason = "STOP_LOSS"
+                elif h_px >= pos["t1"] and not locked_down:
                     ex_px = pos["t1"] * (1.0 - slip)
                     reason = "TARGET_1"
-                elif ind_s["rsi14"][idx_s] is not None and ind_s["rsi14"][idx_s] >= 60.0:
+                elif ind_s["rsi14"][idx_s] is not None and ind_s["rsi14"][idx_s] >= 60.0 and not locked_down:
                     ex_px = c_px * (1.0 - slip)
                     reason = "RSI60_EXIT"
                 elif pos["bars_held"] >= max_hold:
-                    ex_px = c_px * (1.0 - slip)
-                    reason = "TIME_STOP"
+                    if locked_down:
+                        circuit_delayed_exits += 1
+                    else:
+                        ex_px = c_px * (1.0 - slip)
+                        reason = "TIME_STOP"
             else:
                 raise ValueError(f"Unsupported portfolio exit_mode: {exit_mode}")
 
             if ex_px is not None and reason is not None:
                 proceeds = pos["qty"] * ex_px
                 cost = pos["qty"] * pos["entry_px"]
-                cash += proceeds
+                cash += proceeds * (1.0 - etf_slip) if etf_slip > 0 else proceeds
                 ret_pct = (ex_px / pos["entry_px"] - 1.0) * 100.0
                 closed_trades.append({
                     "symbol": sym,
@@ -785,6 +1014,8 @@ def simulate_portfolio(
                     continue
                 if day_i < cooldown_until_idx.get(sym, -1):
                     continue
+                if not _is_member(sym, d, membership_intervals):
+                    continue
                 ind_s = universe[sym]
                 idx_s = ind_s["date_to_idx"].get(d)
                 if idx_s is None or idx_s < 199:
@@ -796,6 +1027,7 @@ def simulate_portfolio(
                         "score": sig["score"],
                         "atr": sig["atr"],
                         "sma20": sig["sma20"],
+                        "prev_close": ind_s["closes"][idx_s],
                         "mult": mult,
                         "regime": reg_name,
                     })
@@ -811,7 +1043,7 @@ def simulate_portfolio(
             ex_px = pos["last_close"] * (1.0 - slip)
             proceeds = pos["qty"] * ex_px
             cost = pos["qty"] * pos["entry_px"]
-            cash += proceeds
+            cash += proceeds * (1.0 - etf_slip) if etf_slip > 0 else proceeds
             closed_trades.append({
                 "symbol": sym,
                 "sector": pos["sector"],
@@ -829,7 +1061,7 @@ def simulate_portfolio(
             })
         eq_values[-1] = cash
 
-    curve_stats = compute_curve_stats(eq_dates, eq_values)
+    curve_stats = compute_curve_stats(eq_dates, eq_values, initial_value=initial_capital, rf_annual=rf_annual)
     n_tr = len(closed_trades)
     wins = [t["pnl_inr"] for t in closed_trades if t["pnl_inr"] > 0]
     losses = [t["pnl_inr"] for t in closed_trades if t["pnl_inr"] <= 0]
@@ -846,7 +1078,9 @@ def simulate_portfolio(
         "total_return_pct": curve_stats["total_return_pct"],
         "cagr_pct": curve_stats["cagr_pct"],
         "max_dd_pct": curve_stats["max_dd_pct"],
+        "ann_vol_pct": curve_stats["ann_vol_pct"],
         "sharpe": curve_stats["sharpe"],
+        "sharpe_rf0": curve_stats["sharpe_rf0"],
         "calmar": curve_stats["calmar"],
         "executed_trades": n_tr,
         "win_rate_pct": win_rate,
@@ -856,6 +1090,9 @@ def simulate_portfolio(
         "avg_slots_used": round(slots_sum / len(eq_dates), 2) if eq_dates else 0.0,
         "skipped_slot_cap": skipped_slot_cap,
         "skipped_sector_cap": skipped_sector_cap,
+        "skipped_circuit": skipped_circuit,
+        "circuit_delayed_exits": circuit_delayed_exits,
+        "delisted_exits": delisted_exits,
         "yearly_returns": curve_stats["yearly_returns"],
         "start_date": eq_dates[0] if eq_dates else None,
         "end_date": eq_dates[-1] if eq_dates else None,
@@ -863,7 +1100,7 @@ def simulate_portfolio(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="NSE Stock Analyzer v2.2 Walk-Forward & Portfolio Backtester")
+    parser = argparse.ArgumentParser(description="NSE Stock Analyzer v2.4 Walk-Forward & Portfolio Backtester")
     parser.add_argument("files", nargs="+", help="Stock history JSON files")
     parser.add_argument("--nifty", required=True, help="Nifty 50 JSON file")
     parser.add_argument("--vix", default=None, help="India VIX JSON file")
@@ -909,8 +1146,8 @@ def main() -> None:
 
     tiers: List[Tuple[str, str, str]] = [
         ("V1_UNFILTERED_FIXED", "V1_UNFILTERED", "FIXED"),
-        ("V2_2_STRICT_F7_FIXED", "V2_2_STRICT_F7", "FIXED"),
-        ("V2_2_STRICT_F7_TRAILING", "V2_2_STRICT_F7", "TRAILING"),
+        ("V2_4_STRICT_F7_FIXED", "STRICT_F7", "FIXED"),
+        ("V2_4_STRICT_F7_TRAILING", "STRICT_F7", "TRAILING"),
     ]
 
     all_summaries = []
@@ -932,7 +1169,7 @@ def main() -> None:
     port_end = max(all_dates)
     portfolio = simulate_portfolio(
         universe, sector_map, regime_info,
-        mode="V2_2_STRICT_F7",
+        mode="STRICT_F7",
         exit_mode="TRAILING",
         initial_capital=args.capital,
         max_slots=args.max_slots,
@@ -940,7 +1177,7 @@ def main() -> None:
         slippage_bps=args.slippage_bps,
         start_date=port_start,
         end_date=port_end,
-        label=f"PORTFOLIO_{args.max_slots}SLOTS_V2_2",
+        label=f"PORTFOLIO_{args.max_slots}SLOTS_V2_4",
     )
 
     if args.json:
@@ -949,7 +1186,7 @@ def main() -> None:
 
     print(
         f"Backtested {len(universe)} stocks ({', '.join(sorted(universe))}) | "
-        f"{args.slippage_bps:.0f} bps/side | T+1 open entry | Nifty T+1 open->exit close\n"
+        f"{args.slippage_bps:.0f} bps/side | +1.0% BE | T+1 open entry | Nifty T+1 open->exit close\n"
     )
     hdr = f"{'Tier':<28} {'N':>4} {'Win%':>6} {'AvgRet':>7} {'Nifty%':>7} {'Alpha':>7} {'Beat%':>6} {'PF':>5} {'Hold':>5} {'SeqDD*':>7}"
     print(hdr)
@@ -973,7 +1210,7 @@ def main() -> None:
         f"\n{portfolio['label']} (INR {portfolio['initial_capital']:,.0f}, no sector cap): "
         f"Final INR {portfolio['final_equity']:,.0f} ({portfolio['total_return_pct']:+.2f}%, "
         f"CAGR {portfolio['cagr_pct']:+.2f}%) | MaxDD {portfolio['max_dd_pct']:.2f}% | "
-        f"Sharpe {portfolio['sharpe']:.2f} | Trades {portfolio['executed_trades']} "
+        f"Sh(6%) {portfolio['sharpe']:.2f} | Trades {portfolio['executed_trades']} "
         f"(Win {portfolio['win_rate_pct']:.1f}%, PF {portfolio['profit_factor']:.2f}) | "
         f"Avg Deployed {portfolio['avg_deployed_pct']:.1f}%"
     )
