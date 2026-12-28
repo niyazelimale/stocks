@@ -93,14 +93,44 @@ Whenever summarizing `@rlnarayanan`'s posts for the user, explicitly call out:
   `#ProjectWealth`), especially for unlisted pre-IPO references (`#NSE`).
 - **Exact post dates and URLs** so the user can verify every claim.
 
-## 3. Reference Baseline
+## 3. RLN Oversold Flush Technical Scanner
+
+Backtesting `@rlnarayanan`'s dated NSE calls showed his entries cluster in an
+**oversold mean-reversion / capitulation** zone (`RSI(14) 18–33`, `-6% to -9%`
+below 20-DMA, `-11% to -18%` off 3-month highs, sharp 5-day flush, and heavy
+volume on cyclicals). The only outlier (`HCLTECH #2`, RSI 59.8, +5.8% above
+20-DMA) is his worst open call.
+
+Run the bundled scanner [scanner.py](./scripts/scanner.py) against
+`nse-bhavcopy` `get_stock_history` JSON files (or backtest with `--as-of`):
+
+```bash
+python3 .agents/skills/rlnarayanan/scripts/scanner.py path/to/*.json
+python3 .agents/skills/rlnarayanan/scripts/scanner.py --as-of 2026-12-17 path/to/RELIANCE.json
+python3 .agents/skills/rlnarayanan/scripts/scanner.py --save-db path/to/*.json
+```
+
+Scoring (`0–100`):
+- `RSI(14) <= 35` (+30; `<= 32` +35)
+- `Close <= -5%` below 20-DMA (+20)
+- Drawdown `-10% to -25%` off 3-month high (+20)
+- `5-day return <= -5%` (+15)
+- `Volume >= 2.0×` 20-day avg (+10 capitulation bonus)
+- **Anti-chase gate:** `RSI(14) > 50` or `Close > 20-DMA` → `SKIP_CHASE`
+
+Suggested stop templates computed per stock:
+- **Large cap:** ~0.75% below 10-day swing low (closing stop)
+- **Cyclical:** ~7% below 10-day swing low (weekly-close stop)
+
+## 4. Reference Baseline
 See [watchlist-and-rules.md](./references/watchlist-and-rules.md) for the Dec 2026
 decoded call snapshot, India–EU FTA tiered watchlist, and banking thesis context.
 
-## 4. Validation
+## 5. Validation
 After running this workflow, verify that:
 - Every extracted stock call cites its exact X post URL and date (or marks it
   unverified).
 - Every NSE price/return check reports the quote date from the market data tool.
 - Active calls clearly separate **profit/target**, **flat/near stop**, and
   **underwater** statuses.
+- Exclude retrospective recap/reply posts from forward win-rate benchmarks.
