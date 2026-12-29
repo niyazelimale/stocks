@@ -28,17 +28,17 @@ Other banking names tracked in his thesis: `BANKBARODA`, `BANKINDIA`, `HDFCBANK`
 ## India–EU FTA Watchlist (Dec 16, 2026 Article)
 
 - **Tier 1 (Direct tariff winners):**
-  - Textiles & apparel: `PDS`, `GOKEX`, `KPRMILL`, `VTL`, `WELSPUNLIV`, `TRIDENT`
+  - Textiles & apparel: `PDSL`, `GOKEX`, `KPRMILL`, `VTL`, `WELSPUNLIV`, `TRIDENT`
   - Marine & seafood: `APEX`, `AVANTIFEED`
   - Leather & footwear: `SUPERHOUSE`
   - Gems & jewellery: `VAIBHAVGBL`, `GOLDIAM`
 - **Tier 2 (Manufacturing & science exporters):**
-  - Auto components & forgings: `BHARATFORGE`, `MOTHERSON`, `ENDURANCE`, `SONACOMS`
+  - Auto components & forgings: `BHARATFORG`, `MOTHERSON`, `ENDURANCE`, `SONACOMS`
   - Pharma & CRDMO: `INDOCO`, `DIVISLAB`, `AUROPHARMA`, `HIKAL`, `GLAND`
   - Speciality chemicals: `PIIND`, `SRF`, `UPL`, `RALLIS`, `SUMICHEM`
 - **Tier 3 (Quiet compounders):**
   - IT services (>30% EU rev): `HCLTECH`, `COFORGE`, `TCS`
-  - Power & industrial capex: `ABB`, `POWERINDIA`, `GET&D`, `APARINDS`
+  - Power & industrial capex: `ABB`, `POWERINDIA`, `GVT&D`, `APARINDS`
   - Carbon-tax hedged steel: `JSWSTEEL`, `JSL`
 
 ## Portfolio & Non-NSE Mentions

@@ -143,7 +143,7 @@ ON CONFLICT (symbol, exchange, snapshot_date) DO UPDATE SET
 
 -- India-EU FTA Article Watchlist (Dec 16, 2026)
 INSERT INTO watchlist_themes (theme, tier, sector, symbol, source_url, added_date, notes) VALUES
-  ('India-EU FTA', 'Tier 1', 'Textiles & Apparel', 'PDS', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~71% EU revenue'),
+  ('India-EU FTA', 'Tier 1', 'Textiles & Apparel', 'PDSL', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~71% EU revenue'),
   ('India-EU FTA', 'Tier 1', 'Textiles & Apparel', 'GOKEX', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~33% EU revenue'),
   ('India-EU FTA', 'Tier 1', 'Textiles & Apparel', 'KPRMILL', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~24% EU revenue'),
   ('India-EU FTA', 'Tier 1', 'Textiles & Apparel', 'VTL', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~23% EU revenue'),
@@ -154,7 +154,7 @@ INSERT INTO watchlist_themes (theme, tier, sector, symbol, source_url, added_dat
   ('India-EU FTA', 'Tier 1', 'Leather & Footwear', 'SUPERHOUSE', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Direct tariff winner'),
   ('India-EU FTA', 'Tier 1', 'Gems & Jewellery', 'VAIBHAVGBL', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Direct tariff winner'),
   ('India-EU FTA', 'Tier 1', 'Gems & Jewellery', 'GOLDIAM', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Direct tariff winner'),
-  ('India-EU FTA', 'Tier 2', 'Auto Components', 'BHARATFORGE', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~35% EU revenue'),
+  ('India-EU FTA', 'Tier 2', 'Auto Components', 'BHARATFORG', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~35% EU revenue'),
   ('India-EU FTA', 'Tier 2', 'Auto Components', 'MOTHERSON', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~31% EU revenue'),
   ('India-EU FTA', 'Tier 2', 'Auto Components', 'ENDURANCE', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~23% EU revenue'),
   ('India-EU FTA', 'Tier 2', 'Auto Components', 'SONACOMS', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '~22% EU revenue'),
@@ -173,7 +173,7 @@ INSERT INTO watchlist_themes (theme, tier, sector, symbol, source_url, added_dat
   ('India-EU FTA', 'Tier 3', 'IT Services', 'TCS', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', '>30% EU revenue'),
   ('India-EU FTA', 'Tier 3', 'Power & Capex', 'ABB', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Quiet compounder'),
   ('India-EU FTA', 'Tier 3', 'Power & Capex', 'POWERINDIA', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Quiet compounder'),
-  ('India-EU FTA', 'Tier 3', 'Power & Capex', 'GET&D', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Quiet compounder'),
+  ('India-EU FTA', 'Tier 3', 'Power & Capex', 'GVT&D', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Quiet compounder'),
   ('India-EU FTA', 'Tier 3', 'Power & Capex', 'APARINDS', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Quiet compounder'),
   ('India-EU FTA', 'Tier 3', 'Steel (Carbon-tax hedged)', 'JSWSTEEL', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Decarbonising steel'),
   ('India-EU FTA', 'Tier 3', 'Steel (Carbon-tax hedged)', 'JSL', 'https://x.com/rlnarayanan/status/2133243886839718343', '2026-12-16', 'Decarbonising steel')

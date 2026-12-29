@@ -23,10 +23,27 @@ Usage:
 """
 
 import argparse
+import datetime as dtmod
 import json
+import math
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _to_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
 
 
 def calc_rsi(closes: List[float], period: int = 14) -> Optional[float]:
@@ -47,24 +64,52 @@ def calc_rsi(closes: List[float], period: int = 14) -> Optional[float]:
 
 
 def score_stock(symbol: str, rows: List[Dict[str, Any]], as_of: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    ordered = sorted(rows, key=lambda r: r["date"])
+    dedup: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        dt_val = r.get("date")
+        if not isinstance(dt_val, str):
+            continue
+        dt_str = dt_val.strip()
+        if not dt_str:
+            continue
+        c_val = _to_float(r.get("close"))
+        h_val = _to_float(r.get("high"))
+        l_val = _to_float(r.get("low"))
+        if c_val is None or h_val is None or l_val is None:
+            continue
+        if c_val <= 0 or h_val <= 0 or l_val <= 0:
+            continue
+        v_val = _to_float(r.get("volume"))
+        dedup[dt_str] = {
+            "date": dt_str,
+            "close": c_val,
+            "high": h_val,
+            "low": l_val,
+            "volume": v_val if (v_val is not None and v_val >= 0) else 0.0,
+        }
+
+    ordered = [dedup[d] for d in sorted(dedup)]
     if as_of:
         ordered = [r for r in ordered if r["date"] <= as_of]
     if len(ordered) < 20:
         return None
 
-    closes = [float(r["close"]) for r in ordered]
-    highs = [float(r["high"]) for r in ordered]
-    lows = [float(r["low"]) for r in ordered]
-    vols = [float(r.get("volume", 0) or 0) for r in ordered]
+    closes = [r["close"] for r in ordered]
+    highs = [r["high"] for r in ordered]
+    lows = [r["low"] for r in ordered]
+    vols = [r["volume"] for r in ordered]
 
     last = ordered[-1]
     c = closes[-1]
     rsi = calc_rsi(closes, 14)
     sma20 = sum(closes[-20:]) / 20.0
+    high_3m = max(highs[-63:])
+    if sma20 <= 0 or high_3m <= 0:
+        return None
     vs_sma20 = round(((c / sma20) - 1.0) * 100.0, 2)
-    ret_5d = round(((c / closes[-6]) - 1.0) * 100.0, 2) if len(closes) >= 6 else None
-    high_3m = max(highs)
+    ret_5d = round(((c / closes[-6]) - 1.0) * 100.0, 2) if (len(closes) >= 6 and closes[-6] > 0) else None
     dd_3m = round(((c / high_3m) - 1.0) * 100.0, 2)
 
     avg_vol_20 = sum(vols[-21:-1]) / 20.0 if len(vols) >= 21 else (sum(vols[:-1]) / max(len(vols) - 1, 1))
@@ -146,10 +191,14 @@ def score_stock(symbol: str, rows: List[Dict[str, Any]], as_of: Optional[str] = 
 
 
 def load_series(path: Path) -> Optional[tuple[str, List[Dict[str, Any]]]]:
-    with path.open() as f:
-        payload = json.load(f)
+    try:
+        with path.open(encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Error reading {path}: {exc}", file=sys.stderr)
+        return None
     if isinstance(payload, dict) and "data" in payload:
-        sym = payload.get("symbol") or path.stem.upper()
+        sym = str(payload.get("symbol") or path.stem).upper()
         return sym, payload["data"]
     if isinstance(payload, list):
         return path.stem.upper(), payload
@@ -167,67 +216,122 @@ def print_table(results: List[Dict[str, Any]]) -> None:
     print(header)
     print("-" * len(header))
     for r in sorted(results, key=lambda x: x["rln_score"], reverse=True):
+        rsi_s = f"{r['rsi14']:>6.1f}" if r["rsi14"] is not None else f"{'N/A':>6}"
+        ret5_s = f"{r['ret_5d_pct']:>6.1f}%" if r["ret_5d_pct"] is not None else f"{'N/A':>7}"
+        vol_s = f"{r['vol_ratio_20d']:>5.2f}x" if r["vol_ratio_20d"] is not None else f"{'N/A':>6}"
         print(
             f"{r['symbol']:<12} {r['date']:<11} {r['close']:>8.2f} "
-            f"{(r['rsi14'] if r['rsi14'] is not None else -1):>6.1f} "
+            f"{rsi_s} "
             f"{r['vs_sma20_pct']:>7.1f}% "
-            f"{(r['ret_5d_pct'] if r['ret_5d_pct'] is not None else 0):>6.1f}% "
+            f"{ret5_s} "
             f"{r['dd_3m_pct']:>6.1f}% "
-            f"{(r['vol_ratio_20d'] if r['vol_ratio_20d'] is not None else 0):>5.2f}x "
+            f"{vol_s} "
             f"{r['rln_score']:>5d} {r['signal']:<13} {r['sl_largecap']:>8.2f}"
         )
 
 
-def save_to_postgres(results: List[Dict[str, Any]], db_name: str) -> None:
-    import subprocess
+def _sql_text(val: Any) -> str:
+    text = str(val)
+    if "\x00" in text:
+        raise ValueError("NUL byte not permitted in SQL string value")
+    return "'" + text.replace("'", "''") + "'"
 
-    ddl = """
-    CREATE TABLE IF NOT EXISTS scanner_signals (
-      id            BIGSERIAL PRIMARY KEY,
-      symbol        TEXT NOT NULL,
-      signal_date   DATE NOT NULL,
-      close_price   NUMERIC(14, 2) NOT NULL,
-      rsi14         NUMERIC(6, 2),
-      vs_sma20_pct  NUMERIC(8, 2),
-      ret_5d_pct    NUMERIC(8, 2),
-      dd_3m_pct     NUMERIC(8, 2),
-      vol_ratio_20d NUMERIC(10, 2),
-      sl_largecap   NUMERIC(14, 2),
-      sl_cyclical   NUMERIC(14, 2),
-      rln_score     INTEGER NOT NULL,
-      signal        TEXT NOT NULL,
-      reasons       TEXT,
-      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      UNIQUE (symbol, signal_date)
-    );
-    """
-    psql = "/opt/homebrew/opt/postgresql@17/bin/psql"
-    subprocess.run([psql, "-v", "ON_ERROR_STOP=1", "-d", db_name, "-c", ddl], check=True)
 
+def _sql_date(val: Any) -> str:
+    text = str(val)
+    if not _DATE_RE.match(text):
+        raise ValueError(f"Invalid SQL date format (expected YYYY-MM-DD): {text!r}")
+    dtmod.date.fromisoformat(text)
+    return f"'{text}'"
+
+
+def _sql_num(val: Any) -> str:
+    if val is None:
+        return "NULL"
+    if isinstance(val, bool):
+        raise ValueError(f"Boolean value not permitted for numeric column: {val!r}")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError(f"Non-finite numeric value not permitted in SQL: {val!r}")
+    if isinstance(val, int):
+        return str(val)
+    return f"{num}"
+
+
+def build_upsert_sql(results: List[Dict[str, Any]]) -> str:
+    ddl = """SET standard_conforming_strings = on;
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS scanner_signals (
+  id            BIGSERIAL PRIMARY KEY,
+  symbol        TEXT NOT NULL,
+  signal_date   DATE NOT NULL,
+  close_price   NUMERIC(14, 2) NOT NULL,
+  rsi14         NUMERIC(6, 2),
+  vs_sma20_pct  NUMERIC(8, 2),
+  ret_5d_pct    NUMERIC(8, 2),
+  dd_3m_pct     NUMERIC(8, 2),
+  vol_ratio_20d NUMERIC(10, 2),
+  sl_largecap   NUMERIC(14, 2),
+  sl_cyclical   NUMERIC(14, 2),
+  rln_score     INTEGER NOT NULL,
+  signal        TEXT NOT NULL,
+  reasons       TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (symbol, signal_date)
+);
+"""
+    parts = [ddl]
     for r in results:
-        reasons_sql = "; ".join(r["reasons"]).replace("'", "''")
-        sql = f"""
-        INSERT INTO scanner_signals (
-          symbol, signal_date, close_price, rsi14, vs_sma20_pct, ret_5d_pct,
-          dd_3m_pct, vol_ratio_20d, sl_largecap, sl_cyclical, rln_score, signal, reasons
-        ) VALUES (
-          '{r['symbol']}', '{r['date']}', {r['close']},
-          {r['rsi14'] if r['rsi14'] is not None else 'NULL'},
-          {r['vs_sma20_pct']},
-          {r['ret_5d_pct'] if r['ret_5d_pct'] is not None else 'NULL'},
-          {r['dd_3m_pct']},
-          {r['vol_ratio_20d'] if r['vol_ratio_20d'] is not None else 'NULL'},
-          {r['sl_largecap']}, {r['sl_cyclical']}, {r['rln_score']},
-          '{r['signal']}', '{reasons_sql}'
+        reasons_sql = _sql_text("; ".join(str(x) for x in r["reasons"]))
+        parts.append(
+            f"""INSERT INTO scanner_signals (
+  symbol, signal_date, close_price, rsi14, vs_sma20_pct, ret_5d_pct,
+  dd_3m_pct, vol_ratio_20d, sl_largecap, sl_cyclical, rln_score, signal, reasons
+) VALUES (
+  {_sql_text(r['symbol'])}, {_sql_date(r['date'])}, {_sql_num(r['close'])},
+  {_sql_num(r['rsi14'])}, {_sql_num(r['vs_sma20_pct'])}, {_sql_num(r['ret_5d_pct'])},
+  {_sql_num(r['dd_3m_pct'])}, {_sql_num(r['vol_ratio_20d'])},
+  {_sql_num(r['sl_largecap'])}, {_sql_num(r['sl_cyclical'])}, {_sql_num(int(r['rln_score']))},
+  {_sql_text(r['signal'])}, {reasons_sql}
+)
+ON CONFLICT (symbol, signal_date) DO UPDATE SET
+  close_price = EXCLUDED.close_price,
+  rsi14 = EXCLUDED.rsi14,
+  vs_sma20_pct = EXCLUDED.vs_sma20_pct,
+  ret_5d_pct = EXCLUDED.ret_5d_pct,
+  dd_3m_pct = EXCLUDED.dd_3m_pct,
+  vol_ratio_20d = EXCLUDED.vol_ratio_20d,
+  sl_largecap = EXCLUDED.sl_largecap,
+  sl_cyclical = EXCLUDED.sl_cyclical,
+  rln_score = EXCLUDED.rln_score,
+  signal = EXCLUDED.signal,
+  reasons = EXCLUDED.reasons;
+"""
         )
-        ON CONFLICT (symbol, signal_date) DO UPDATE SET
-          close_price = EXCLUDED.close_price,
-          rsi14 = EXCLUDED.rsi14,
-          rln_score = EXCLUDED.rln_score,
-          signal = EXCLUDED.signal,
-          reasons = EXCLUDED.reasons;
-        """
-        subprocess.run([psql, "-v", "ON_ERROR_STOP=1", "-d", db_name, "-c", sql], check=True, stdout=subprocess.DEVNULL)
+    parts.append("COMMIT;\n")
+    return "\n".join(parts)
+
+
+def save_to_postgres(results: List[Dict[str, Any]], db_name: str) -> None:
+    psql = shutil.which("psql")
+    if not psql:
+        homebrew_psql = "/opt/homebrew/opt/postgresql@17/bin/psql"
+        if Path(homebrew_psql).exists():
+            psql = homebrew_psql
+    if not psql:
+        raise FileNotFoundError(
+            "PostgreSQL client 'psql' not found. Install psql or add it to PATH."
+        )
+
+    sql = build_upsert_sql(results)
+    subprocess.run(
+        [psql, "-v", "ON_ERROR_STOP=1", "-d", db_name],
+        input=sql,
+        text=True,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     print(f"Saved {len(results)} signal(s) to PostgreSQL database '{db_name}'.")
 
 
