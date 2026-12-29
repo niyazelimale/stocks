@@ -10,7 +10,8 @@ Quantitative equity research tools, agent skills, an X/Twitter Chrome-CDP MCP se
 
 | Path | Description |
 |---|---|
-| [`.agents/skills/nse-stock-analyzer/`](./.agents/skills/nse-stock-analyzer/SKILL.md) | **NSE Stock Analyzer v2.2** — Zero-dependency Python CLI scanner (`analyzer.py`), walk-forward & 5-slot portfolio backtester (`backtest.py`), 10-year Nifty 50/Next 50/Midcap 150 study (`backtest_10y.py`), and [full backtest report](./.agents/skills/nse-stock-analyzer/references/backtest-report.md). |
+| [`docs/STRATEGY-PLAYBOOK.md`](./docs/STRATEGY-PLAYBOOK.md) | **Strategy Verdict & Execution Playbook** — Final comparison across `v2.4`, `@rlnarayanan`, and passive benchmarks, Core + Satellite allocation templates, stop-loss matrix, checklists, and copy-paste CLI workflows. |
+| [`.agents/skills/nse-stock-analyzer/`](./.agents/skills/nse-stock-analyzer/SKILL.md) | **NSE Stock Analyzer v2.4** — Zero-dependency Python CLI scanner (`analyzer.py`), walk-forward & 5-slot portfolio backtester (`backtest.py`), 10-year survivorship-free Point-in-Time `Nifty 100` study (`backtest_10y.py`), and [full backtest report](./.agents/skills/nse-stock-analyzer/references/backtest-report.md). |
 | [`.agents/skills/rlnarayanan/`](./.agents/skills/rlnarayanan/SKILL.md) | **RL Narayanan (`@rlnarayanan`) Playbook** — Reverse-engineered swing vs compounder framework, India–EU FTA tariff arbitrage checklist, and oversold-flush scanner (`scanner.py`). |
 | [`mcp/x-cdp-stocks-mcp/`](./mcp/x-cdp-stocks-mcp/README.md) | Zero-dependency Node.js 22+ stdio MCP server that reads logged-in X/Twitter posts via your local Chrome DevTools Protocol session and parses stock calls. |
 | [`db/`](./db/README.md) | PostgreSQL schema (`calls`, `price_snapshots`, `watchlist_themes`, `v_calls_summary` view) and idempotent seed script for tracking `@rlnarayanan` calls and themes. |
@@ -90,6 +91,14 @@ Uses bundled CC0 historical NSE membership ([`nifty100-history-2017-2026.csv`](.
 > - **Simple passive still edges it on risk-adjusted Sharpe & taxes:** With India's `Rf = 6%` (instead of `0%`), passive **`32% N50 TRI~ + 68% Liq`** (`Sh 0.52`, `-11.64%` DD) and **`Nifty 50 TRI~`** (`Sh 0.52`, `+13.47%` CAGR) both match or beat active `STRICT F7` **before taxes** — and short swings pay **20% STCG** vs **12.5% LTCG** on buy-and-hold.
 > - **Remaining data limits:** 4 merged symbols (`GSKCONS`, `HDFC`, `MINDTREE`, `PEL`) are missing on Yahoo Finance, and true out-of-sample begins forward from **2027**.
 
+### Strategy Verdict & Recommended Playbook
+
+- **Best systematic active strategy (`Nifty 100`):** **`nse-stock-analyzer v2.4`** clearly outperforms the reverse-engineered `RLN Oversold Flush` scanner (`+9.19%` vs `+2.48%–6.51%` CAGR, `-16.24%` vs `-22.2% to -45.6%` max DD over 10 years, and `+2.21%` vs `-4.0% to -15.5%` in 2026).
+- **Best overall after Indian taxes:** **Core + Satellite** — hold **70–80%** in low-cost passive index (`NIFTYBEES` / Nifty 50) + liquid/arbitrage funds (`12.5%` deferred LTCG), and keep **20–30%** as an active satellite using `@rlnarayanan` frameworks for *what to research* and `v2.4` for *anti-chase, sizing, and risk control*.
+- **Stop-loss rule by stock type:** Use `v2.4`'s **`2×ATR` trail (`+1.0%` BE @ `+6%`)** on `Nifty 100` swings, and RLN's **`7%` weekly-close stop** on volatile mid/small-cap cyclicals (never the `0.75%` tight closing stop, which stops out `~78–79%` of trades).
+
+Read the full operational guide, allocation templates, daily/weekly checklists, and copy-paste CLI workflows in **[`docs/STRATEGY-PLAYBOOK.md`](./docs/STRATEGY-PLAYBOOK.md)**.
+
 ---
 
 ### Quick Start
@@ -150,7 +159,7 @@ Keys are case-insensitive; dates support `YYYY-MM-DD`, `DD-MM-YYYY`, `DD-MMM-YYY
 ## Other Components
 
 ### `@rlnarayanan` Playbook & Scanner
-Codifies the two-speed horizon split (4–8 month swings vs multi-year compounders), tight closing-stop math, India–EU FTA tariff arbitrage checklist, and oversold-flush scanner. See [`.agents/skills/rlnarayanan/SKILL.md`](./.agents/skills/rlnarayanan/SKILL.md).
+Codifies the two-speed horizon split (4–8 month swings vs multi-year compounders), tight closing-stop math, India–EU FTA tariff arbitrage checklist, and oversold-flush scanner (`scanner.py` uses a fixed `63`-bar rolling 3M high, row validation, and portable transactional PostgreSQL upserts via `psql` on `PATH`; India–EU FTA NSE tickers corrected to `PDSL`, `BHARATFORG`, and `GVT&D`). See [`.agents/skills/rlnarayanan/SKILL.md`](./.agents/skills/rlnarayanan/SKILL.md).
 
 ### `x-cdp-stocks-mcp` (Chrome CDP MCP Server)
 Zero-dependency Node.js 22+ stdio MCP server connecting to your signed-in Google Chrome (`chrome://inspect/#remote-debugging`) to extract and decode X/Twitter stock calls without bypassing logins or CAPTCHAs. See [`mcp/x-cdp-stocks-mcp/README.md`](./mcp/x-cdp-stocks-mcp/README.md).
