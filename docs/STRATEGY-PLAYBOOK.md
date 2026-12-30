@@ -3,6 +3,8 @@
 An operational handbook consolidating everything tested in this repository across **`nse-stock-analyzer v2.4`**, the reverse-engineered **`@rlnarayanan` Oversold Flush Scanner**, **`@rlnarayanan`'s dated forward calls**, the **34-stock India–EU FTA watchlist**, and **passive Indian benchmarks** (`2017–2026`, survivorship-free Point-in-Time data).
 
 > **Disclaimer:** Everything in this document is for **educational and quantitative research purposes only**. Nothing here constitutes personalized investment advice, SEBI-registered research, tax advice, or a solicitation to buy or sell securities. Verify corporate actions, fundamentals, and live tax rules independently before placing any trade.
+>
+> **Related Docs:** Live dashboard & hosting guide in [`DASHBOARD-AND-HOSTING.md`](./DASHBOARD-AND-HOSTING.md) · `v2.4` rules, verdict codes & CLI guide in [`NSE-ANALYZER-V24.md`](./NSE-ANALYZER-V24.md).
 
 ---
 
