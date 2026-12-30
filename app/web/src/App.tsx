@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import CandlestickChart from "./components/CandlestickChart";
 import { BuyModal, type BuyModalPrefill, SellModal, SettingsModal, SyncModal } from "./components/Modals";
-import { getPendingOps, loadBundle } from "./offlineStore";
+import { getPendingOps, isStaticModeActive, loadBundle } from "./offlineStore";
 import type {
   BacktestResponse,
   CalibrationStatus,
@@ -86,6 +86,7 @@ export default function App() {
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [staticMode, setStaticMode] = useState<boolean>(() => isStaticModeActive());
   const [installPrompt, setInstallPrompt] = useState<any>(null);
   const [isStandalone, setIsStandalone] = useState(
     () => typeof window !== "undefined" && window.matchMedia?.("(display-mode: standalone)").matches
@@ -255,7 +256,7 @@ export default function App() {
 
   // Quietly cache full NSE + NASDAQ + Backtests + News bundle once per session when online
   useEffect(() => {
-    if (!overview || isOffline || autoSyncedOnce) return;
+    if (staticMode || !overview || isOffline || autoSyncedOnce) return;
     setAutoSyncedOnce(true);
     api
       .syncWithMac()
@@ -266,7 +267,7 @@ export default function App() {
       .catch(() => {
         // Silent background pre-cache failure is fine
       });
-  }, [overview, isOffline, autoSyncedOnce, refreshSyncMeta]);
+  }, [staticMode, overview, isOffline, autoSyncedOnce, refreshSyncMeta]);
 
   useEffect(() => {
     if (tab === "backtests" && (!backtests || backtests.market !== market)) {
@@ -498,7 +499,13 @@ export default function App() {
         <div className="brand">
           <h1>Dual-Market Scanner & Portfolio</h1>
           <p>
-            Local workstation · Engine A (<code>stocksntrends v1.1</code>) + Engine B (<code>nse-stock-analyzer v2.4 F7</code>) + SQLite journal
+            {staticMode ? (
+              <>Static snapshot (GitHub Pages) · Browser-local portfolio · Daily auto-refresh</>
+            ) : (
+              <>
+                Local workstation · Engine A (<code>stocksntrends v1.1</code>) + Engine B (<code>nse-stock-analyzer v2.4 F7</code>) + SQLite journal
+              </>
+            )}
           </p>
         </div>
         <div className="topbar-actions">
@@ -552,17 +559,21 @@ export default function App() {
             </button>
           )}
           <button type="button" className="btn" onClick={() => setSyncOpen(true)}>
-            {isOffline ? "Offline · Sync" : pendingCount > 0 ? `Sync (${pendingCount})` : "Sync"}
+            {staticMode ? "Local Data" : isOffline ? "Offline · Sync" : pendingCount > 0 ? `Sync (${pendingCount})` : "Sync"}
           </button>
           <button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
             Settings
           </button>
-          <button type="button" className="btn" disabled={scanning} onClick={() => handleScan(false)}>
-            {scanning ? "Scanning..." : "Re-Scan"}
-          </button>
-          <button type="button" className="btn btn-primary" disabled={scanning} onClick={() => handleScan(true)}>
-            {scanning ? "Refreshing..." : `Refresh ${market}`}
-          </button>
+          {!staticMode && (
+            <>
+              <button type="button" className="btn" disabled={scanning} onClick={() => handleScan(false)}>
+                {scanning ? "Scanning..." : "Re-Scan"}
+              </button>
+              <button type="button" className="btn btn-primary" disabled={scanning} onClick={() => handleScan(true)}>
+                {scanning ? "Refreshing..." : `Refresh ${market}`}
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -650,27 +661,31 @@ export default function App() {
             </span>
           </div>
           <div className="reminder-actions">
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={calibrating}
-              onClick={() => {
-                setTab("calibration");
-                handleRunCalibration(false, market);
-              }}
-            >
-              {calibrating ? "Calibrating..." : "Run Calibration Now"}
-            </button>
+            {!staticMode && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={calibrating}
+                onClick={() => {
+                  setTab("calibration");
+                  handleRunCalibration(false, market);
+                }}
+              >
+                {calibrating ? "Calibrating..." : "Run Calibration Now"}
+              </button>
+            )}
             <button type="button" className="btn btn-sm" onClick={() => setTab("calibration")}>
               Open Calibration Tab
             </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => handleSnoozeCalibration(calAlerts[0].market, 14)}
-            >
-              Snooze 14d
-            </button>
+            {!staticMode && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => handleSnoozeCalibration(calAlerts[0].market, 14)}
+              >
+                Snooze 14d
+              </button>
+            )}
           </div>
         </section>
       )}
@@ -1259,21 +1274,23 @@ export default function App() {
             <section className="panel">
               <div className="panel-header">
                 <h2>Latest {chartSymbol} News</h2>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={stockNewsLoading}
-                  onClick={() => {
-                    setStockNewsLoading(true);
-                    api
-                      .stockNews(market, chartSymbol, true)
-                      .then((res) => setStockNews(res.items || []))
-                      .catch(() => setStockNews([]))
-                      .finally(() => setStockNewsLoading(false));
-                  }}
-                >
-                  {stockNewsLoading ? "Loading..." : "Refresh"}
-                </button>
+                {!staticMode && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={stockNewsLoading}
+                    onClick={() => {
+                      setStockNewsLoading(true);
+                      api
+                        .stockNews(market, chartSymbol, true)
+                        .then((res) => setStockNews(res.items || []))
+                        .catch(() => setStockNews([]))
+                        .finally(() => setStockNewsLoading(false));
+                    }}
+                  >
+                    {stockNewsLoading ? "Loading..." : "Refresh"}
+                  </button>
+                )}
               </div>
               {stockNewsLoading && stockNews.length === 0 ? (
                 <p className="muted" style={{ margin: 0 }}>Fetching latest headlines for {chartSymbol}...</p>
@@ -1579,46 +1596,54 @@ export default function App() {
                 <span className={calBadgeClass}>{calStatus?.health_status || "PENDING"}</span>
               </div>
               <div className="toolbar">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={calibrating}
-                  onClick={() => handleRunCalibration(false, market)}
-                >
-                  {calibrating ? "Running..." : "Run Calibration"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={calibrating}
-                  onClick={() => handleRunCalibration(true, market)}
-                >
-                  {calibrating ? "Refreshing..." : "Refresh + Calibrate"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-success"
-                  disabled={
-                    calibrating ||
-                    !calReport ||
-                    Math.abs(calReport.recommended_vix_threshold - (calStatus?.active_vix_threshold ?? 0)) < 1e-6
-                  }
-                  onClick={() =>
-                    calReport && handleApplyCalibration(calReport.recommended_vix_threshold, false)
-                  }
-                >
-                  {calReport
-                    ? `Apply Recommended (VIX ≥ ${calReport.recommended_vix_threshold})`
-                    : "Apply Recommended"}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={calibrating}
-                  onClick={() => handleApplyCalibration(undefined, true)}
-                >
-                  Keep Current & Mark Reviewed
-                </button>
+                {staticMode ? (
+                  <span className="muted" style={{ fontSize: "0.78rem" }}>
+                    Read-only snapshot · refreshed daily via GitHub Actions
+                  </span>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={calibrating}
+                      onClick={() => handleRunCalibration(false, market)}
+                    >
+                      {calibrating ? "Running..." : "Run Calibration"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={calibrating}
+                      onClick={() => handleRunCalibration(true, market)}
+                    >
+                      {calibrating ? "Refreshing..." : "Refresh + Calibrate"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-success"
+                      disabled={
+                        calibrating ||
+                        !calReport ||
+                        Math.abs(calReport.recommended_vix_threshold - (calStatus?.active_vix_threshold ?? 0)) < 1e-6
+                      }
+                      onClick={() =>
+                        calReport && handleApplyCalibration(calReport.recommended_vix_threshold, false)
+                      }
+                    >
+                      {calReport
+                        ? `Apply Recommended (VIX ≥ ${calReport.recommended_vix_threshold})`
+                        : "Apply Recommended"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={calibrating}
+                      onClick={() => handleApplyCalibration(undefined, true)}
+                    >
+                      Keep Current & Mark Reviewed
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1928,7 +1953,10 @@ export default function App() {
         pendingCount={pendingCount}
         onClose={() => setSyncOpen(false)}
         onSyncNow={handleSyncNow}
-        onConfigSaved={() => loadOverview(market)}
+        onConfigSaved={() => {
+          setStaticMode(isStaticModeActive());
+          loadOverview(market);
+        }}
       />
 
       {toast && <div className={`toast ${toast.isError ? "error" : ""}`}>{toast.msg}</div>}

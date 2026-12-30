@@ -1,10 +1,38 @@
-import type { PendingSyncOp, SyncBundle, SyncConfig, Trade } from "./types";
+import type { MarketId, PendingSyncOp, Settings, SyncBundle, SyncConfig, SyncOpType, Trade } from "./types";
 
 const DB_NAME = "dualmarket_offline_v1";
 const STORE_NAME = "kv";
 const SYNC_CFG_KEY = "sync_config_v1";
 const BUNDLE_KEY = "sync_bundle_v1";
 const OPS_KEY = "pending_sync_ops_v1";
+const LOCAL_PORTFOLIO_KEY = "local_portfolio_v1";
+
+export const IS_STATIC_BUILD = import.meta.env.VITE_STATIC_MODE === "1";
+
+export interface LocalMarketPortfolio {
+  open_trades: Trade[];
+  closed_trades: Trade[];
+  settings?: Partial<Settings>;
+}
+
+export interface LocalPortfolioState {
+  nextId: number;
+  markets: Record<MarketId, LocalMarketPortfolio>;
+}
+
+function emptyLocalPortfolio(): LocalPortfolioState {
+  return {
+    nextId: 1,
+    markets: {
+      NSE: { open_trades: [], closed_trades: [] },
+      NASDAQ: { open_trades: [], closed_trades: [] },
+    },
+  };
+}
+
+export function isStaticModeActive(): boolean {
+  return IS_STATIC_BUILD && !getSyncConfig().serverUrl;
+}
 
 export function isNativeCapacitor(): boolean {
   try {
@@ -128,7 +156,6 @@ export async function enqueueOp(op: PendingSyncOp): Promise<PendingSyncOp[]> {
   await kvSet(OPS_KEY, next);
   return next;
 }
-
 export async function removeAppliedOps(appliedIds: string[]): Promise<PendingSyncOp[]> {
   if (!appliedIds.length) return getPendingOps();
   const idSet = new Set(appliedIds);
@@ -137,7 +164,6 @@ export async function removeAppliedOps(appliedIds: string[]): Promise<PendingSyn
   await kvSet(OPS_KEY, next);
   return next;
 }
-
 export async function clearPendingOps(): Promise<void> {
   await kvSet(OPS_KEY, []);
 }
@@ -259,4 +285,272 @@ export function applyOptimisticOpToBundle(bundle: SyncBundle, op: PendingSyncOp)
   }
 
   return next;
+}
+
+export async function loadLocalPortfolio(): Promise<LocalPortfolioState> {
+  const saved = await kvGet<LocalPortfolioState>(LOCAL_PORTFOLIO_KEY);
+  if (!saved || typeof saved !== "object" || !saved.markets) {
+    return emptyLocalPortfolio();
+  }
+  return {
+    nextId: Number.isFinite(saved.nextId) && saved.nextId >= 1 ? Math.floor(saved.nextId) : 1,
+    markets: {
+      NSE: {
+        open_trades: Array.isArray(saved.markets.NSE?.open_trades) ? saved.markets.NSE.open_trades : [],
+        closed_trades: Array.isArray(saved.markets.NSE?.closed_trades) ? saved.markets.NSE.closed_trades : [],
+        settings: saved.markets.NSE?.settings,
+      },
+      NASDAQ: {
+        open_trades: Array.isArray(saved.markets.NASDAQ?.open_trades) ? saved.markets.NASDAQ.open_trades : [],
+        closed_trades: Array.isArray(saved.markets.NASDAQ?.closed_trades) ? saved.markets.NASDAQ.closed_trades : [],
+        settings: saved.markets.NASDAQ?.settings,
+      },
+    },
+  };
+}
+
+export async function saveLocalPortfolio(state: LocalPortfolioState): Promise<void> {
+  await kvSet(LOCAL_PORTFOLIO_KEY, state);
+}
+
+export async function mutateLocalPortfolio(
+  type: SyncOpType,
+  market: MarketId,
+  payload: Record<string, any>
+): Promise<LocalPortfolioState> {
+  const state = await loadLocalPortfolio();
+  const bucket = state.markets[market];
+  const nowIso = new Date().toISOString().slice(0, 19);
+
+  if (type === "CREATE_TRADE") {
+    const id = state.nextId++;
+    const entryPx = Number(payload.entry_price);
+    const qty = Number(payload.qty);
+    const engine = (String(payload.engine || "A").toUpperCase() === "B"
+      ? "B"
+      : String(payload.engine || "A").toUpperCase() === "MANUAL"
+      ? "MANUAL"
+      : "A") as "A" | "B" | "MANUAL";
+    const initSl =
+      payload.initial_sl !== undefined && payload.initial_sl !== null && payload.initial_sl !== ""
+        ? Number(payload.initial_sl)
+        : Math.round(entryPx * 0.9 * 100) / 100;
+    const beTrig =
+      payload.be_trigger !== undefined && payload.be_trigger !== null && payload.be_trigger !== ""
+        ? Number(payload.be_trigger)
+        : Math.round(entryPx * (engine === "A" ? 1.1 : 1.06) * 100) / 100;
+    const tr: Trade = {
+      id,
+      market,
+      symbol: String(payload.symbol || "").trim().toUpperCase(),
+      engine,
+      status: "OPEN",
+      entry_date: String(payload.entry_date || nowIso.slice(0, 10)),
+      entry_price: entryPx,
+      qty,
+      initial_sl: initSl,
+      current_sl: initSl,
+      be_trigger: beTrig,
+      peak_price: entryPx,
+      exit_date: null,
+      exit_price: null,
+      exit_reason: null,
+      notes: String(payload.notes || "").trim(),
+      created_at: nowIso,
+      latest_close: entryPx,
+      invested_inr: Math.round(entryPx * qty * 100) / 100,
+      market_value_inr: Math.round(entryPx * qty * 100) / 100,
+      unrealized_pnl_inr: 0,
+      unrealized_pnl_pct: 0,
+    };
+    bucket.open_trades.unshift(tr);
+  } else if (type === "SELL_TRADE") {
+    const tid = Number(payload.trade_id ?? payload.id);
+    const idx = bucket.open_trades.findIndex((t) => t.id === tid);
+    if (idx < 0) throw new Error("Trade not found in browser-local portfolio");
+    const tr = bucket.open_trades[idx];
+    const sellQty = Math.min(tr.qty, Math.max(1, Number(payload.sell_qty || tr.qty)));
+    const exitPx = Number(payload.exit_price);
+    if (!Number.isFinite(exitPx) || exitPx <= 0) throw new Error("exit_price must be > 0");
+    const closed: Trade = {
+      ...tr,
+      id: sellQty < tr.qty ? state.nextId++ : tr.id,
+      qty: sellQty,
+      status: "CLOSED",
+      exit_date: String(payload.exit_date || nowIso.slice(0, 10)),
+      exit_price: exitPx,
+      exit_reason: String(payload.exit_reason || "MANUAL_EXIT"),
+      notes: payload.notes !== undefined ? String(payload.notes).trim() : tr.notes,
+      realized_pnl_inr: Math.round((exitPx - tr.entry_price) * sellQty * 100) / 100,
+      realized_pnl_pct:
+        tr.entry_price > 0 ? Math.round(((exitPx / tr.entry_price) - 1) * 10000) / 100 : 0,
+    };
+    if (sellQty < tr.qty) {
+      tr.qty -= sellQty;
+    } else {
+      bucket.open_trades.splice(idx, 1);
+    }
+    bucket.closed_trades.unshift(closed);
+  } else if (type === "PATCH_TRADE") {
+    const tid = Number(payload.trade_id ?? payload.id);
+    const tr = bucket.open_trades.find((t) => t.id === tid);
+    if (!tr) throw new Error("Trade not found in browser-local portfolio");
+    if (payload.current_sl !== undefined) tr.current_sl = Number(payload.current_sl);
+    if (payload.peak_price !== undefined) tr.peak_price = Number(payload.peak_price);
+    if (payload.notes !== undefined) tr.notes = String(payload.notes);
+  } else if (type === "DELETE_TRADE") {
+    const tid = Number(payload.trade_id ?? payload.id);
+    bucket.open_trades = bucket.open_trades.filter((t) => t.id !== tid);
+    bucket.closed_trades = bucket.closed_trades.filter((t) => t.id !== tid);
+  } else if (type === "UPDATE_SETTINGS") {
+    const cap =
+      payload.capital !== undefined
+        ? Number(payload.capital)
+        : payload.capital_inr !== undefined
+        ? Number(payload.capital_inr)
+        : undefined;
+    bucket.settings = {
+      ...(bucket.settings || {}),
+      ...payload,
+      ...(cap !== undefined && Number.isFinite(cap) ? { capital: cap, capital_inr: cap } : {}),
+    };
+  }
+
+  await saveLocalPortfolio(state);
+  return state;
+}
+
+export function mergeLocalPortfolioIntoBundle(
+  bundle: SyncBundle,
+  local: LocalPortfolioState
+): SyncBundle {
+  const next: SyncBundle = JSON.parse(JSON.stringify(bundle));
+  const fx = Number(next.global_summary?.usdinr_rate || 93.5);
+
+  for (const m of ["NSE", "NASDAQ"] as MarketId[]) {
+    const ov = next.markets[m]?.overview;
+    if (!ov) continue;
+    const bucket = local.markets[m] || { open_trades: [], closed_trades: [] };
+
+    if (bucket.settings) {
+      ov.settings = { ...ov.settings, ...bucket.settings };
+      if (bucket.settings.capital !== undefined) {
+        ov.settings.capital_inr = bucket.settings.capital;
+      } else if (bucket.settings.capital_inr !== undefined) {
+        ov.settings.capital = bucket.settings.capital_inr;
+      }
+    }
+
+    const scanBySym = new Map<string, { close: number; date: string }>();
+    for (const s of ov.scan?.all_scanned || []) {
+      scanBySym.set(s.symbol.toUpperCase(), { close: s.close, date: s.date });
+    }
+
+    ov.open_trades = (bucket.open_trades || []).map((raw) => {
+      const tr: Trade = { ...raw };
+      const hit = scanBySym.get(tr.symbol.toUpperCase());
+      const latestClose = hit ? hit.close : (tr.latest_close ?? tr.entry_price);
+      const latestDate = hit ? hit.date : (tr.latest_date ?? tr.entry_date);
+      const invested = tr.entry_price * tr.qty;
+      const mv = latestClose * tr.qty;
+      const unreal = mv - invested;
+      const peak = Math.max(tr.peak_price ?? tr.entry_price, tr.entry_price, latestClose);
+      const curSl = tr.current_sl ?? null;
+      return {
+        ...tr,
+        latest_close: Math.round(latestClose * 100) / 100,
+        latest_date: latestDate,
+        invested_inr: Math.round(invested * 100) / 100,
+        market_value_inr: Math.round(mv * 100) / 100,
+        unrealized_pnl_inr: Math.round(unreal * 100) / 100,
+        unrealized_pnl_pct: invested > 0 ? Math.round((unreal / invested) * 10000) / 100 : 0,
+        computed_peak: Math.round(peak * 100) / 100,
+        stop_hit: curSl !== null && latestClose <= curSl,
+        be_armed: tr.be_trigger !== null && peak >= tr.be_trigger,
+      };
+    });
+
+    ov.closed_trades = (bucket.closed_trades || []).map((raw) => {
+      const exitPx = raw.exit_price ?? raw.entry_price;
+      const pnl = (exitPx - raw.entry_price) * raw.qty;
+      return {
+        ...raw,
+        realized_pnl_inr: Math.round(pnl * 100) / 100,
+        realized_pnl_pct:
+          raw.entry_price > 0 ? Math.round(((exitPx / raw.entry_price) - 1) * 10000) / 100 : 0,
+      };
+    });
+
+    recomputeMarketKpis(ov);
+  }
+
+  const nseK = next.markets.NSE.overview.kpis;
+  const usK = next.markets.NASDAQ.overview.kpis;
+  const nseTotalInr = nseK.market_value_inr + nseK.liquidbees_inr;
+  const usTotalUsd = usK.market_value_inr + usK.liquidbees_inr;
+  const combinedValueInr = nseTotalInr + usTotalUsd * fx;
+  const combinedCapInr = nseK.capital_inr + usK.capital_inr * fx;
+
+  const updatedGlobal = {
+    ...next.global_summary,
+    usdinr_rate: fx,
+    nse_total_inr: Math.round(nseTotalInr * 100) / 100,
+    nse_open_slots: nseK.open_slots,
+    nse_max_slots: nseK.max_slots,
+    nasdaq_total_usd: Math.round(usTotalUsd * 100) / 100,
+    nasdaq_open_slots: usK.open_slots,
+    nasdaq_max_slots: usK.max_slots,
+    total_capital_inr: Math.round(combinedCapInr * 100) / 100,
+    total_capital_usd: fx > 0 ? Math.round((combinedCapInr / fx) * 100) / 100 : 0,
+    combined_value_inr: Math.round(combinedValueInr * 100) / 100,
+    combined_value_usd: fx > 0 ? Math.round((combinedValueInr / fx) * 100) / 100 : 0,
+    combined_unrealized_inr: Math.round((nseK.unrealized_pnl_inr + usK.unrealized_pnl_inr * fx) * 100) / 100,
+    combined_realized_inr: Math.round((nseK.realized_pnl_inr + usK.realized_pnl_inr * fx) * 100) / 100,
+    combined_cash_inr: Math.round((nseK.liquidbees_inr + usK.liquidbees_inr * fx) * 100) / 100,
+    total_open_slots: nseK.open_slots + usK.open_slots,
+    total_max_slots: nseK.max_slots + usK.max_slots,
+  };
+
+  next.global_summary = updatedGlobal;
+  next.markets.NSE.overview.global_summary = updatedGlobal;
+  next.markets.NASDAQ.overview.global_summary = updatedGlobal;
+  return next;
+}
+
+export async function exportLocalPortfolioJson(): Promise<string> {
+  const state = await loadLocalPortfolio();
+  return JSON.stringify(
+    {
+      format: "dualmarket-local-portfolio-v1",
+      exported_at: new Date().toISOString(),
+      data: state,
+    },
+    null,
+    2
+  );
+}
+
+export async function importLocalPortfolioJson(raw: string): Promise<LocalPortfolioState> {
+  const parsed = JSON.parse(raw);
+  const candidate = parsed?.data && parsed?.format ? parsed.data : parsed;
+  if (!candidate || typeof candidate !== "object" || !candidate.markets) {
+    throw new Error("Invalid portfolio backup JSON format.");
+  }
+  const clean: LocalPortfolioState = {
+    nextId: Number.isFinite(candidate.nextId) && candidate.nextId >= 1 ? Math.floor(candidate.nextId) : 1,
+    markets: {
+      NSE: {
+        open_trades: Array.isArray(candidate.markets.NSE?.open_trades) ? candidate.markets.NSE.open_trades : [],
+        closed_trades: Array.isArray(candidate.markets.NSE?.closed_trades) ? candidate.markets.NSE.closed_trades : [],
+        settings: candidate.markets.NSE?.settings,
+      },
+      NASDAQ: {
+        open_trades: Array.isArray(candidate.markets.NASDAQ?.open_trades) ? candidate.markets.NASDAQ.open_trades : [],
+        closed_trades: Array.isArray(candidate.markets.NASDAQ?.closed_trades) ? candidate.markets.NASDAQ.closed_trades : [],
+        settings: candidate.markets.NASDAQ?.settings,
+      },
+    },
+  };
+  await saveLocalPortfolio(clean);
+  return clean;
 }

@@ -1,0 +1,355 @@
+{
+  "market": "NASDAQ",
+  "generated_from": "2016-12-29 to 2026-12-29 (98 NASDAQ-100 stocks, zero look-ahead, 15 bps slippage/side)",
+  "best_vix_threshold": 32.0,
+  "nifty_buy_and_hold": {
+    "total_pct": 467.92,
+    "cagr_pct": 18.97,
+    "period": "2016-12-29 \u2192 2026-12-29"
+  },
+  "paired_portfolios_0_cash": [
+    {
+      "architecture": "A_ONLY (stocksntrends v1.1)",
+      "trades_yr": 15.7,
+      "ab_split": "157 / 0",
+      "deployed_pct": 71.1,
+      "total_pct": 532.3,
+      "cagr_pct": 20.27,
+      "max_dd_pct": -25.49
+    },
+    {
+      "architecture": "B_ONLY (F7 VIX>=32)",
+      "trades_yr": 41.6,
+      "ab_split": "0 / 416",
+      "deployed_pct": 45.7,
+      "total_pct": 221.4,
+      "cagr_pct": 12.4,
+      "max_dd_pct": -24.07
+    },
+    {
+      "architecture": "SHARED_SWITCHER (Recommended)",
+      "trades_yr": 33.2,
+      "ab_split": "137 / 195",
+      "deployed_pct": 78.2,
+      "total_pct": 499.5,
+      "cagr_pct": 19.63,
+      "max_dd_pct": -21.57
+    },
+    {
+      "architecture": "SLEEVE_3_2 (60/40 fixed)",
+      "trades_yr": 31.0,
+      "ab_split": "97 / 213",
+      "deployed_pct": 65.4,
+      "total_pct": 401.6,
+      "cagr_pct": 17.52,
+      "max_dd_pct": -24.28
+    }
+  ],
+  "paired_portfolios_liquidbees": [
+    {
+      "architecture": "A_ONLY (stocksntrends v1.1) + SGOV (4.5%)",
+      "trades_yr": 15.7,
+      "ab_split": "157 / 0",
+      "deployed_pct": 71.1,
+      "total_pct": 620.0,
+      "cagr_pct": 21.85,
+      "max_dd_pct": -24.8
+    },
+    {
+      "architecture": "B_ONLY (F7 VIX>=32) + SGOV (4.5%)",
+      "trades_yr": 41.6,
+      "ab_split": "0 / 416",
+      "deployed_pct": 45.7,
+      "total_pct": 310.3,
+      "cagr_pct": 15.18,
+      "max_dd_pct": -24.01
+    },
+    {
+      "architecture": "SHARED_SWITCHER (Recommended) + SGOV (4.5%)",
+      "trades_yr": 33.2,
+      "ab_split": "137 / 195",
+      "deployed_pct": 78.2,
+      "total_pct": 561.1,
+      "cagr_pct": 20.81,
+      "max_dd_pct": -21.55
+    },
+    {
+      "architecture": "SLEEVE_3_2 (60/40 fixed) + SGOV (4.5%)",
+      "trades_yr": 31.0,
+      "ab_split": "97 / 213",
+      "deployed_pct": 65.4,
+      "total_pct": 486.1,
+      "cagr_pct": 19.36,
+      "max_dd_pct": -23.49
+    }
+  ],
+  "unsafe_veto_ab": [
+    {
+      "config": "ZERO_SL_HOLD_26W (+Veto)",
+      "trades": 604,
+      "win_pct": 64.7,
+      "avg_ret_pct": 6.78,
+      "nifty_pct": 7.27,
+      "alpha_pct": -0.48,
+      "beat_pct": 50.3,
+      "pf": 2.2,
+      "hold_wks": 21.8,
+      "worst_pct": -74.56,
+      "max_dd_pct": -58.89
+    },
+    {
+      "config": "WEEKLY_ATR_TRAIL (+Veto)",
+      "trades": 781,
+      "win_pct": 64.7,
+      "avg_ret_pct": 4.41,
+      "nifty_pct": 3.83,
+      "alpha_pct": 0.58,
+      "beat_pct": 44.2,
+      "pf": 2.08,
+      "hold_wks": 11.8,
+      "worst_pct": -43.77,
+      "max_dd_pct": -43.55
+    },
+    {
+      "config": "NO_VETO_CONTROL (no veto)",
+      "trades": 1454,
+      "win_pct": 66.1,
+      "avg_ret_pct": 4.22,
+      "nifty_pct": 3.86,
+      "alpha_pct": 0.36,
+      "beat_pct": 43.0,
+      "pf": 1.94,
+      "hold_wks": 11.6,
+      "worst_pct": -43.77,
+      "max_dd_pct": -73.08
+    },
+    {
+      "config": "STRICT_BODY+WICK (+Veto)",
+      "trades": 764,
+      "win_pct": 64.0,
+      "avg_ret_pct": 4.31,
+      "nifty_pct": 3.75,
+      "alpha_pct": 0.56,
+      "beat_pct": 44.5,
+      "pf": 2.03,
+      "hold_wks": 11.8,
+      "worst_pct": -43.77,
+      "max_dd_pct": -44.95
+    },
+    {
+      "config": "V1.1 (NDX>=40W+Stk>=40W+BW)",
+      "trades": 648,
+      "win_pct": 65.1,
+      "avg_ret_pct": 4.73,
+      "nifty_pct": 4.0,
+      "alpha_pct": 0.73,
+      "beat_pct": 44.0,
+      "pf": 2.21,
+      "hold_wks": 12.1,
+      "worst_pct": -28.19,
+      "max_dd_pct": -23.78
+    }
+  ],
+  "engine_b_vix_sensitivity": [
+    {
+      "config": "F7 (CBOE VIX >= 25 OR >=200D)",
+      "trades": 1282,
+      "win_pct": 63.6,
+      "avg_ret_pct": 1.73,
+      "nifty_pct": 1.53,
+      "alpha_pct": 0.2,
+      "beat_pct": 47.0,
+      "pf": 1.66,
+      "hold_wks": 2.7,
+      "worst_pct": -24.92,
+      "max_dd_pct": -36.13
+    },
+    {
+      "config": "F7 (CBOE VIX >= 28 OR >=200D)",
+      "trades": 1091,
+      "win_pct": 66.3,
+      "avg_ret_pct": 2.0,
+      "nifty_pct": 1.88,
+      "alpha_pct": 0.11,
+      "beat_pct": 46.5,
+      "pf": 1.82,
+      "hold_wks": 2.7,
+      "worst_pct": -24.92,
+      "max_dd_pct": -29.99
+    },
+    {
+      "config": "F7 (CBOE VIX >= 30 OR >=200D)",
+      "trades": 1047,
+      "win_pct": 65.9,
+      "avg_ret_pct": 2.08,
+      "nifty_pct": 2.02,
+      "alpha_pct": 0.06,
+      "beat_pct": 45.7,
+      "pf": 1.84,
+      "hold_wks": 2.7,
+      "worst_pct": -24.92,
+      "max_dd_pct": -29.99
+    },
+    {
+      "config": "F7 (CBOE VIX >= 32 OR >=200D)",
+      "trades": 925,
+      "win_pct": 65.8,
+      "avg_ret_pct": 2.38,
+      "nifty_pct": 1.84,
+      "alpha_pct": 0.54,
+      "beat_pct": 47.6,
+      "pf": 1.98,
+      "hold_wks": 2.7,
+      "worst_pct": -30.94,
+      "max_dd_pct": -34.27
+    }
+  ],
+  "market_cap_buckets_snt": [],
+  "market_cap_buckets_f7": [
+    {
+      "config": "F7 (CBOE VIX >= 25 OR >=200D)",
+      "trades": 1282,
+      "win_pct": 63.6,
+      "avg_ret_pct": 1.73,
+      "nifty_pct": 1.53,
+      "alpha_pct": 0.2,
+      "beat_pct": 47.0,
+      "pf": 1.66,
+      "hold_wks": 2.7,
+      "worst_pct": -24.92,
+      "max_dd_pct": -36.13
+    },
+    {
+      "config": "F7 (CBOE VIX >= 28 OR >=200D)",
+      "trades": 1091,
+      "win_pct": 66.3,
+      "avg_ret_pct": 2.0,
+      "nifty_pct": 1.88,
+      "alpha_pct": 0.11,
+      "beat_pct": 46.5,
+      "pf": 1.82,
+      "hold_wks": 2.7,
+      "worst_pct": -24.92,
+      "max_dd_pct": -29.99
+    },
+    {
+      "config": "F7 (CBOE VIX >= 30 OR >=200D)",
+      "trades": 1047,
+      "win_pct": 65.9,
+      "avg_ret_pct": 2.08,
+      "nifty_pct": 2.02,
+      "alpha_pct": 0.06,
+      "beat_pct": 45.7,
+      "pf": 1.84,
+      "hold_wks": 2.7,
+      "worst_pct": -24.92,
+      "max_dd_pct": -29.99
+    },
+    {
+      "config": "F7 (CBOE VIX >= 32 OR >=200D)",
+      "trades": 925,
+      "win_pct": 65.8,
+      "avg_ret_pct": 2.38,
+      "nifty_pct": 1.84,
+      "alpha_pct": 0.54,
+      "beat_pct": 47.6,
+      "pf": 1.98,
+      "hold_wks": 2.7,
+      "worst_pct": -30.94,
+      "max_dd_pct": -34.27
+    }
+  ],
+  "year_by_year_snt": [
+    {
+      "year": "2017",
+      "trades": 23,
+      "win_pct": 78.3,
+      "avg_ret_pct": 7.51,
+      "nifty_pct": 6.75,
+      "alpha_pct": 0.76,
+      "pf": 4.88
+    },
+    {
+      "year": "2018",
+      "trades": 65,
+      "win_pct": 53.8,
+      "avg_ret_pct": 4.55,
+      "nifty_pct": 0.34,
+      "alpha_pct": 4.21,
+      "pf": 2.02
+    },
+    {
+      "year": "2019",
+      "trades": 88,
+      "win_pct": 68.2,
+      "avg_ret_pct": 5.35,
+      "nifty_pct": 4.77,
+      "alpha_pct": 0.57,
+      "pf": 2.67
+    },
+    {
+      "year": "2020",
+      "trades": 87,
+      "win_pct": 80.5,
+      "avg_ret_pct": 10.09,
+      "nifty_pct": 9.26,
+      "alpha_pct": 0.83,
+      "pf": 5.37
+    },
+    {
+      "year": "2021",
+      "trades": 94,
+      "win_pct": 68.1,
+      "avg_ret_pct": 4.18,
+      "nifty_pct": 3.14,
+      "alpha_pct": 1.04,
+      "pf": 2.2
+    },
+    {
+      "year": "2022",
+      "trades": 6,
+      "win_pct": 16.7,
+      "avg_ret_pct": -4.68,
+      "nifty_pct": -9.69,
+      "alpha_pct": 5.0,
+      "pf": 0.42
+    },
+    {
+      "year": "2023",
+      "trades": 82,
+      "win_pct": 75.6,
+      "avg_ret_pct": 8.49,
+      "nifty_pct": 7.86,
+      "alpha_pct": 0.63,
+      "pf": 4.21
+    },
+    {
+      "year": "2024",
+      "trades": 91,
+      "win_pct": 54.9,
+      "avg_ret_pct": 0.69,
+      "nifty_pct": 1.93,
+      "alpha_pct": -1.23,
+      "pf": 1.13
+    },
+    {
+      "year": "2025",
+      "trades": 74,
+      "win_pct": 48.6,
+      "avg_ret_pct": 1.49,
+      "nifty_pct": 1.4,
+      "alpha_pct": 0.09,
+      "pf": 1.24
+    },
+    {
+      "year": "2026",
+      "trades": 38,
+      "win_pct": 68.4,
+      "avg_ret_pct": 0.35,
+      "nifty_pct": 0.65,
+      "alpha_pct": -0.29,
+      "pf": 1.08
+    }
+  ],
+  "correlation_note": "Monthly realized P&L correlation between Engine A and Engine B on NASDAQ-100 is -0.073. Selected CBOE ^VIX panic threshold: >= 32."
+}

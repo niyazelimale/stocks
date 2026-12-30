@@ -1,0 +1,84 @@
+name: Deploy Static Dashboard to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  schedule:
+    - cron: "30 11 * * 1-5" # Weekdays 17:00 IST (after NSE close)
+    - cron: "30 21 * * 1-5" # Weekdays after NASDAQ close
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "app/web/package-lock.json"
+
+      - name: Install Python HTTP helper
+        run: pip install requests
+
+      - name: Restore cached OHLC bars
+        uses: actions/cache@v4
+        with:
+          path: data/ohlc
+          key: ohlc-v1-${{ github.run_id }}
+          restore-keys: |
+            ohlc-v1-
+
+      - name: Export privacy-safe static snapshot (isolated temp DB)
+        run: python3 scripts/export_static_site.py --refresh --with-calibration --out-dir app/web/public/static-data
+
+      - name: Install frontend dependencies
+        run: npm --prefix app/web ci
+
+      - name: Build static site for GitHub Pages
+        env:
+          VITE_BASE_PATH: "/${{ github.event.repository.name }}/"
+          VITE_STATIC_MODE: "1"
+        run: npm --prefix app/web run build
+
+      - name: Prepare Pages SPA fallback and disable Jekyll
+        run: |
+          cp app/web/dist/index.html app/web/dist/404.html
+          touch app/web/dist/.nojekyll
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: app/web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

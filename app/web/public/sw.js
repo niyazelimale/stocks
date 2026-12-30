@@ -1,12 +1,14 @@
-const CACHE_NAME = "dualmarket-shell-v1";
+const CACHE_NAME = "dualmarket-shell-v2";
+const SCOPE = new URL("./", self.location.href).href;
+const INDEX_URL = new URL("index.html", SCOPE).href;
 const PRECACHE_URLS = [
-  "/",
-  "/index.html",
-  "/manifest.webmanifest",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-  "/icons/favicon.svg",
-];
+  "",
+  "index.html",
+  "manifest.webmanifest",
+  "icons/icon-192.png",
+  "icons/icon-512.png",
+  "icons/favicon.svg",
+].map((p) => new URL(p, SCOPE).href);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -38,25 +40,41 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname.includes("/api/")) return;
 
-  // Navigation requests: Network-first, falling back to cached app shell when Mac is asleep
+  // Static snapshot JSON (GitHub Pages): network-first so daily updates appear immediately, fallback to cache offline
+  if (url.pathname.includes("/static-data/")) {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Navigation requests: Network-first, falling back to cached app shell when offline
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((resp) => {
           if (resp && resp.status === 200) {
             const copy = resp.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", copy));
+            caches.open(CACHE_NAME).then((cache) => cache.put(INDEX_URL, copy));
           }
           return resp;
         })
-        .catch(() => caches.match("/index.html").then((hit) => hit || caches.match("/")))
+        .catch(() => caches.match(INDEX_URL).then((hit) => hit || caches.match(SCOPE)))
     );
     return;
   }
 
-  // Static assets (/assets/*, /icons/*, /manifest.webmanifest): Cache-first with background refresh
+  // Static assets (assets/*, icons/*, manifest.webmanifest): Cache-first with background refresh
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkFetch = fetch(req)

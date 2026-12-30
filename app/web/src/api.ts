@@ -3,8 +3,12 @@ import {
   enqueueOp,
   getPendingOps,
   getSyncConfig,
+  isStaticModeActive,
   loadBundle,
+  loadLocalPortfolio,
   makeClientOpId,
+  mergeLocalPortfolioIntoBundle,
+  mutateLocalPortfolio,
   removeAppliedOps,
   saveBundle,
 } from "./offlineStore";
@@ -26,6 +30,41 @@ import type {
 function resolveUrl(path: string): string {
   const { serverUrl } = getSyncConfig();
   return serverUrl ? `${serverUrl}${path}` : path;
+}
+
+function staticDataUrl(rel: string): string {
+  return `${import.meta.env.BASE_URL}static-data/${rel}`;
+}
+
+let _staticRawBundle: SyncBundle | null = null;
+
+async function fetchStaticBundle(forceNetwork = false): Promise<{ bundle: SyncBundle; offline: boolean }> {
+  const local = await loadLocalPortfolio();
+  if (!forceNetwork && _staticRawBundle) {
+    const merged = mergeLocalPortfolioIntoBundle(_staticRawBundle, local);
+    return { bundle: merged, offline: false };
+  }
+  try {
+    const res = await fetch(staticDataUrl("sync_bundle.json"), { cache: "no-cache" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = (await res.json()) as SyncBundle;
+    _staticRawBundle = raw;
+    const merged = mergeLocalPortfolioIntoBundle(raw, local);
+    await saveBundle(merged);
+    return { bundle: merged, offline: false };
+  } catch (err) {
+    const cached = await loadBundle();
+    if (cached) {
+      return { bundle: mergeLocalPortfolioIntoBundle(cached, local), offline: true };
+    }
+    throw err;
+  }
+}
+
+async function refreshCachedStaticBundle(): Promise<void> {
+  if (!_staticRawBundle) return;
+  const local = await loadLocalPortfolio();
+  await saveBundle(mergeLocalPortfolioIntoBundle(_staticRawBundle, local));
 }
 
 function isNetworkFailure(err: unknown): boolean {
@@ -79,17 +118,46 @@ export const api = {
       },
       refresh ? 60000 : 25000
     ),
-  stockDetail: (market: MarketId, symbol: string) =>
-    req<StockDetailResponse>(`/api/stock/${encodeURIComponent(symbol)}?market=${market}`),
+  stockDetail: async (market: MarketId, symbol: string): Promise<StockDetailResponse> => {
+    if (isStaticModeActive()) {
+      const sym = symbol.trim().toUpperCase();
+      const res = await fetch(staticDataUrl(`stock/${market}/${encodeURIComponent(sym)}.json`), {
+        cache: "no-cache",
+      });
+      if (!res.ok) throw new Error(`Static chart data not available for ${sym} (${market})`);
+      const data = (await res.json()) as StockDetailResponse;
+      const local = await loadLocalPortfolio();
+      const bucket = local.markets[market];
+      const trades = [...(bucket?.open_trades || []), ...(bucket?.closed_trades || [])]
+        .filter((t) => t.symbol.toUpperCase() === sym)
+        .sort((a, b) => b.id - a.id);
+      return { ...data, trades };
+    }
+    return req<StockDetailResponse>(`/api/stock/${encodeURIComponent(symbol)}?market=${market}`);
+  },
   backtests: (market: MarketId) => req<BacktestResponse>(`/api/backtests?market=${market}`),
   news: (market: MarketId, refresh = false) =>
     req<MarketNewsResponse>(`/api/news?market=${market}&refresh=${refresh ? "1" : "0"}`, undefined, 25000),
-  stockNews: (market: MarketId, symbol: string, refresh = false) =>
-    req<SymbolNewsResponse>(
+  stockNews: async (market: MarketId, symbol: string, refresh = false): Promise<SymbolNewsResponse> => {
+    if (isStaticModeActive()) {
+      const sym = symbol.trim().toUpperCase();
+      const { bundle } = await fetchStaticBundle(false);
+      const marketNews = bundle.markets[market]?.news;
+      const items = (marketNews?.items || []).filter((it) => (it.symbol || "").toUpperCase() === sym);
+      return {
+        ok: true,
+        market,
+        symbol: sym,
+        fetched_at: marketNews?.fetched_at || "",
+        items,
+      };
+    }
+    return req<SymbolNewsResponse>(
       `/api/news/stock/${encodeURIComponent(symbol)}?market=${market}&refresh=${refresh ? "1" : "0"}`,
       undefined,
       15000
-    ),
+    );
+  },
   createTrade: (payload: {
     market: MarketId;
     symbol: string;
@@ -113,7 +181,15 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ market, ...payload }),
     }),
-  calibration: (market: MarketId) => req<CalibrationStatus>(`/api/calibration?market=${market}`),
+  calibration: async (market: MarketId): Promise<CalibrationStatus> => {
+    if (isStaticModeActive()) {
+      const { bundle } = await fetchStaticBundle(false);
+      const cal = bundle.markets[market]?.overview?.calibration;
+      if (cal) return cal;
+      throw new Error(`No calibration snapshot found for ${market}`);
+    }
+    return req<CalibrationStatus>(`/api/calibration?market=${market}`);
+  },
   runCalibration: (market: MarketId, refresh = false) =>
     req<{ ok: boolean; market: MarketId; refresh?: Record<string, any> | null; report: CalibrationReport; status: CalibrationStatus }>(
       `/api/calibration/run?market=${market}`,
@@ -189,6 +265,12 @@ export const api = {
   },
 
   async overviewWithFallback(market: MarketId): Promise<{ data: OverviewResponse; offline: boolean; syncedAt?: string }> {
+    if (isStaticModeActive()) {
+      const { bundle, offline } = await fetchStaticBundle(false);
+      const hit = bundle.markets?.[market]?.overview;
+      if (!hit) throw new Error(`No static snapshot found for ${market}`);
+      return { data: hit, offline, syncedAt: bundle.synced_at };
+    }
     try {
       const data = await this.overview(market);
       const cached = await loadBundle();
@@ -212,6 +294,12 @@ export const api = {
   },
 
   async backtestsWithFallback(market: MarketId): Promise<{ data: BacktestResponse; offline: boolean }> {
+    if (isStaticModeActive()) {
+      const { bundle, offline } = await fetchStaticBundle(false);
+      const hit = bundle.markets?.[market]?.backtests;
+      if (!hit) throw new Error(`No static backtest snapshot found for ${market}`);
+      return { data: hit, offline };
+    }
     try {
       const data = await this.backtests(market);
       return { data, offline: false };
@@ -229,6 +317,23 @@ export const api = {
     market: MarketId,
     refresh = false
   ): Promise<{ data: MarketNewsResponse; offline: boolean }> {
+    if (isStaticModeActive()) {
+      const { bundle, offline } = await fetchStaticBundle(refresh);
+      const hit = bundle.markets?.[market]?.news;
+      if (hit) return { data: hit, offline };
+      return {
+        data: {
+          ok: true,
+          market,
+          fetched_at: "",
+          counts: { total: 0, portfolio: 0, scanner: 0, macro: 0 },
+          portfolio_symbols: [],
+          scanner_symbols: [],
+          items: [],
+        },
+        offline,
+      };
+    }
     try {
       const data = await this.news(market, refresh);
       const cached = await loadBundle();
@@ -258,6 +363,11 @@ export const api = {
     be_trigger?: number | null;
     notes?: string;
   }): Promise<{ queued: boolean; pendingCount: number }> {
+    if (isStaticModeActive()) {
+      await mutateLocalPortfolio("CREATE_TRADE", payload.market, payload);
+      await refreshCachedStaticBundle();
+      return { queued: false, pendingCount: 0 };
+    }
     try {
       await this.createTrade(payload);
       return { queued: false, pendingCount: (await getPendingOps()).length };
@@ -285,6 +395,11 @@ export const api = {
     id: number,
     payload: { exit_price: number; exit_date: string; sell_qty: number; exit_reason: string; notes?: string }
   ): Promise<{ queued: boolean; pendingCount: number }> {
+    if (isStaticModeActive()) {
+      await mutateLocalPortfolio("SELL_TRADE", market, { trade_id: id, ...payload });
+      await refreshCachedStaticBundle();
+      return { queued: false, pendingCount: 0 };
+    }
     try {
       await this.sellTrade(id, payload);
       return { queued: false, pendingCount: (await getPendingOps()).length };
@@ -312,6 +427,11 @@ export const api = {
     id: number,
     payload: { current_sl?: number; peak_price?: number; notes?: string }
   ): Promise<{ queued: boolean; pendingCount: number }> {
+    if (isStaticModeActive()) {
+      await mutateLocalPortfolio("PATCH_TRADE", market, { trade_id: id, ...payload });
+      await refreshCachedStaticBundle();
+      return { queued: false, pendingCount: 0 };
+    }
     try {
       await this.patchTrade(id, payload);
       return { queued: false, pendingCount: (await getPendingOps()).length };
@@ -338,6 +458,11 @@ export const api = {
     market: MarketId,
     id: number
   ): Promise<{ queued: boolean; pendingCount: number }> {
+    if (isStaticModeActive()) {
+      await mutateLocalPortfolio("DELETE_TRADE", market, { trade_id: id });
+      await refreshCachedStaticBundle();
+      return { queued: false, pendingCount: 0 };
+    }
     try {
       await this.deleteTrade(id);
       return { queued: false, pendingCount: (await getPendingOps()).length };
@@ -364,6 +489,11 @@ export const api = {
     market: MarketId,
     payload: Partial<Settings>
   ): Promise<{ queued: boolean; pendingCount: number }> {
+    if (isStaticModeActive()) {
+      await mutateLocalPortfolio("UPDATE_SETTINGS", market, payload);
+      await refreshCachedStaticBundle();
+      return { queued: false, pendingCount: 0 };
+    }
     try {
       await this.updateSettings(market, payload);
       return { queued: false, pendingCount: (await getPendingOps()).length };

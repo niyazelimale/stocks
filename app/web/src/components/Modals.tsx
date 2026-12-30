@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { getSyncConfig, setSyncConfig } from "../offlineStore";
+import {
+  exportLocalPortfolioJson,
+  getSyncConfig,
+  importLocalPortfolioJson,
+  IS_STATIC_BUILD,
+  isStaticModeActive,
+  setSyncConfig,
+} from "../offlineStore";
 import type { MarketId, MarketMeta, Settings, SyncInfoResponse, Trade } from "../types";
 
 function attachBackdropDismissFallback(dialog: HTMLDialogElement | null) {
@@ -499,6 +506,7 @@ export function SyncModal({
   onConfigSaved: () => void;
 }) {
   const ref = useRef<HTMLDialogElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [serverUrl, setServerUrl] = useState("");
   const [pin, setPin] = useState("");
   const [macPin, setMacPin] = useState("");
@@ -515,15 +523,19 @@ export function SyncModal({
       setServerUrl(cfg.serverUrl);
       setPin(cfg.pin);
       setMsg("");
-      api
-        .syncInfo()
-        .then((info) => {
-          setSyncInfo(info);
-          setMacPin(info.sync_pin);
-        })
-        .catch(() => {
-          setSyncInfo(null);
-        });
+      if (!isStaticModeActive()) {
+        api
+          .syncInfo()
+          .then((info) => {
+            setSyncInfo(info);
+            setMacPin(info.sync_pin);
+          })
+          .catch(() => {
+            setSyncInfo(null);
+          });
+      } else {
+        setSyncInfo(null);
+      }
       if (!d.open) d.showModal();
     } else if (d.open) {
       d.close();
@@ -581,6 +593,36 @@ export function SyncModal({
     );
   };
 
+  const handleExportLocal = async () => {
+    try {
+      const json = await exportLocalPortfolioJson();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `dualmarket-portfolio-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setMsg("Exported browser-local portfolio backup.");
+    } catch (err: any) {
+      setMsg(err?.message || "Failed to export backup.");
+    }
+  };
+
+  const handleImportLocal = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await importLocalPortfolioJson(text);
+      onConfigSaved();
+      setMsg("Imported browser-local portfolio backup.");
+    } catch (err: any) {
+      setMsg(err?.message || "Invalid backup JSON file.");
+    }
+  };
+
   return (
     <dialog
       ref={ref}
@@ -591,21 +633,52 @@ export function SyncModal({
         onClose();
       }}
     >
-      <h1 id="sync-dialog-title">Offline Cache & Mac Sync</h1>
+      <h1 id="sync-dialog-title">{IS_STATIC_BUILD ? "Local Portfolio Backup & Server Sync" : "Offline Cache & Mac Sync"}</h1>
       <div className="sync-status-grid">
         <div className="sync-stat">
-          <span className="muted">Status</span>
-          <strong className={isOffline ? "neg" : "pos"}>{isOffline ? "Offline (cached)" : "Online"}</strong>
+          <span className="muted">Mode</span>
+          <strong className={isOffline ? "neg" : "pos"}>
+            {isStaticModeActive() ? "Static (GitHub Pages)" : isOffline ? "Offline (cached)" : "Online"}
+          </strong>
         </div>
         <div className="sync-stat">
           <span className="muted">Pending Queue</span>
           <strong className={pendingCount > 0 ? "pos" : ""}>{pendingCount} op(s)</strong>
         </div>
         <div className="sync-stat" style={{ gridColumn: "1 / -1" }}>
-          <span className="muted">Last Synced</span>
+          <span className="muted">Snapshot / Last Synced</span>
           <strong>{lastSyncedAt ? lastSyncedAt.replace("T", " ").slice(0, 19) : "Not synced yet"}</strong>
         </div>
       </div>
+
+      {IS_STATIC_BUILD && (
+        <div className="sync-info-box">
+          <div style={{ fontWeight: 600, marginBottom: "0.25rem" }}>Browser-Local Portfolio Backup</div>
+          <p className="muted" style={{ margin: "0 0 0.55rem", fontSize: "0.78rem", lineHeight: 1.4 }}>
+            Trades and settings logged on the static site are saved only in this browser&apos;s IndexedDB (never sent to
+            GitHub). Export a JSON backup to move them between devices.
+          </p>
+          <div className="toolbar">
+            <button type="button" className="btn btn-sm btn-primary" onClick={handleExportLocal}>
+              Export JSON
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
+              Import JSON
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                void handleImportLocal(f);
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <form className="form-grid" onSubmit={handleSave} style={{ marginTop: "0.75rem" }}>
         <div className="field">

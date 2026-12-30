@@ -12,7 +12,7 @@ Quantitative equity research tools, agent skills, a dual-market (**NSE** | **NAS
 |---|---|
 | [`docs/STRATEGY-PLAYBOOK.md`](./docs/STRATEGY-PLAYBOOK.md) | **Strategy Verdict & Execution Playbook** — Final comparison across `v2.4`, `@rlnarayanan`, and passive benchmarks, Core + Satellite allocation templates, stop-loss matrix, checklists, and copy-paste CLI workflows. |
 | [`app/`](./app/) & [`run.sh`](./run.sh) | **Dual-Market (`NSE | NASDAQ`) Web Dashboard** — Python HTTP/SQLite server (`server.py`), self-calibration engine (`calibrator.py`), prioritized news fetcher (`news_fetcher.py`), React + Vite frontend (`app/web/`), offline-first PWA, and Capacitor Android wrapper (`app/web/android/`). |
-| [`scripts/`](./scripts/) | `weekly_orchestrator.py` (unified Engine A + B weekly switcher with `LIQUIDBEES` cash parking), `build_apk.sh` (Android debug APK builder), and `start_app.sh` launcher wrapper. |
+| [`scripts/`](./scripts/) | `weekly_orchestrator.py` (unified Engine A + B weekly switcher with `LIQUIDBEES` cash parking), `export_static_site.py` (privacy-safe GitHub Pages JSON snapshot exporter), `build_apk.sh` (Android debug APK builder), and `start_app.sh` launcher wrapper. |
 | [`.agents/skills/stocksntrends/`](./.agents/skills/stocksntrends/SKILL.md) | **Stocks-n-Trends (`@stocksntrends`) v1.1 (Engine A)** — Causal weekly price-action analyzer (`snt_analyzer.py`), 10-year walk-forward backtester (`snt_backtest_10y.py`), and proof report. |
 | [`.agents/skills/nse-stock-analyzer/`](./.agents/skills/nse-stock-analyzer/SKILL.md) | **NSE Stock Analyzer v2.4 (Engine B)** — Zero-dependency Python CLI scanner (`analyzer.py`), walk-forward & 5-slot portfolio backtester (`backtest.py`), 10-year survivorship-free Point-in-Time `Nifty 100` study (`backtest_10y.py`), and [full backtest report](./.agents/skills/nse-stock-analyzer/references/backtest-report.md). |
 | [`.agents/skills/rlnarayanan/`](./.agents/skills/rlnarayanan/SKILL.md) | **RL Narayanan (`@rlnarayanan`) Playbook** — Reverse-engineered swing vs compounder framework, India–EU FTA tariff arbitrage checklist, and oversold-flush scanner (`scanner.py`). |
@@ -64,6 +64,20 @@ adb install -r dist/DualMarketScanner.apk
 ```
 
 Builds the Vite bundle, syncs the Capacitor 9 Android project (`com.dualmarket.scanner`), compiles the debug APK via Gradle, and outputs the gitignored artifact to `dist/DualMarketScanner.apk`.
+
+### GitHub Pages Static Deployment
+
+A GitHub Actions workflow ([`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml)) publishes a static snapshot of the dashboard to GitHub Pages (`https://<username>.github.io/<repo>/`) with daily weekday refreshes after NSE (`11:30 UTC`) and NASDAQ (`21:30 UTC`) closes, plus manual **Run workflow** triggers.
+
+- **One-time setup:** In GitHub go to **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+- **Privacy guarantee:** `scripts/export_static_site.py` runs against an isolated temporary SQLite database and scan cache — personal trades in `data/portfolio.db` are never read or published.
+- **Browser-local portfolio:** Trades and settings logged on the hosted site stay in that browser's IndexedDB (with **Export JSON / Import JSON** backup inside **Local Data**).
+- **HTTPS PWA:** Because GitHub Pages serves over HTTPS, the service worker and **Install App** work directly on Android without Tailscale Serve.
+- **Local static preview build:**
+  ```bash
+  python3 scripts/export_static_site.py --out-dir app/web/public/static-data
+  VITE_BASE_PATH=/stocks/ VITE_STATIC_MODE=1 npm --prefix app/web run build
+  ```
 
 ---
 

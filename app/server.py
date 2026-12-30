@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
+import urllib.request
 
 try:
     import requests
@@ -47,7 +48,9 @@ NSE_FALLBACK_OHLC_DIR = Path(
     "/Users/niyazea/.gemini/antigravity/brain/a7248dd2-16e1-448e-b74e-39c4d0865458/scratch/yf_10y"
 )
 NASDAQ_CONSTITUENTS_FILE = REPO_ROOT / "app" / "nasdaq100_constituents.json"
+NSE_CONSTITUENTS_FILE = REPO_ROOT / "app" / "nse_constituents.json"
 NASDAQ_BACKTEST_PATH = DATA_DIR / "nasdaq_backtest_10y.json"
+NASDAQ_BACKTEST_REF_PATH = REPO_ROOT / "app" / "nasdaq_backtest_10y.json"
 DB_PATH = DATA_DIR / "portfolio.db"
 WEB_DIST_DIR = REPO_ROOT / "app" / "web" / "dist"
 
@@ -416,15 +419,21 @@ def _load_symbol_rows(market: str, symbol: str) -> List[Dict[str, Any]]:
 
 
 def _fetch_yf_symbol(yf_sym: str, out_path: Path, range_str: str = "10y") -> bool:
-    if requests is None:
-        return False
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_sym}?range={range_str}&interval=1d"
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
-        r = requests.get(url, headers=headers, timeout=15)
-        if r.status_code != 200:
-            return False
-        data = r.json().get("chart", {}).get("result")
+        if requests is not None:
+            r = requests.get(url, headers=headers, timeout=15)
+            if r.status_code != 200:
+                return False
+            body = r.json()
+        else:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if getattr(resp, "status", 200) != 200:
+                    return False
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+        data = body.get("chart", {}).get("result")
         if not data:
             return False
         res = data[0]
@@ -456,8 +465,6 @@ def _fetch_yf_symbol(yf_sym: str, out_path: Path, range_str: str = "10y") -> boo
 def refresh_ohlc_data(market: str) -> Dict[str, Any]:
     m = norm_market(market)
     cfg = MARKETS[m]
-    if requests is None:
-        return {"ok": False, "error": "Python 'requests' library is not installed."}
 
     target_dir = DATA_DIR / "ohlc" / m.lower()
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -467,6 +474,8 @@ def refresh_ohlc_data(market: str) -> Dict[str, Any]:
     else:
         src = get_ohlc_dir(m)
         symbols = sorted(p.stem.upper() for p in src.glob("*.json") if p.stem.upper() not in _RESERVED_STEMS)
+        if len(symbols) < 10 and NSE_CONSTITUENTS_FILE.exists():
+            symbols = [str(s).strip().upper() for s in json.loads(NSE_CONSTITUENTS_FILE.read_text())]
 
     with _DB_LOCK:
         conn = get_db()
@@ -1177,12 +1186,14 @@ def delete_trade(trade_id: int) -> Tuple[int, Dict[str, Any]]:
 
 def get_backtests(market: str) -> Dict[str, Any]:
     m = norm_market(market)
-    if m == "NASDAQ" and NASDAQ_BACKTEST_PATH.exists():
-        try:
-            data = json.loads(NASDAQ_BACKTEST_PATH.read_text())
-            return {"ok": True, **data}
-        except Exception as exc:
-            return {"ok": False, "error": f"Failed to read NASDAQ backtest JSON: {exc}"}
+    if m == "NASDAQ":
+        for bt_path in (NASDAQ_BACKTEST_PATH, NASDAQ_BACKTEST_REF_PATH):
+            if bt_path.exists():
+                try:
+                    data = json.loads(bt_path.read_text())
+                    return {"ok": True, **data}
+                except Exception as exc:
+                    return {"ok": False, "error": f"Failed to read NASDAQ backtest JSON: {exc}"}
     return {"ok": True, **NSE_BACKTEST_STATIC_DATA}
 
 
