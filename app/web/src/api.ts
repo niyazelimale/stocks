@@ -1,23 +1,71 @@
+import {
+  applyOptimisticOpToBundle,
+  enqueueOp,
+  getPendingOps,
+  getSyncConfig,
+  loadBundle,
+  makeClientOpId,
+  removeAppliedOps,
+  saveBundle,
+} from "./offlineStore";
 import type {
   BacktestResponse,
   CalibrationReport,
   CalibrationStatus,
   MarketId,
+  MarketNewsResponse,
   OverviewResponse,
+  PendingSyncOp,
   Settings,
   StockDetailResponse,
+  SymbolNewsResponse,
+  SyncBundle,
+  SyncInfoResponse,
 } from "./types";
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
-    ...init,
-  });
-  const data = await res.json();
-  if (!res.ok || data?.ok === false) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+function resolveUrl(path: string): string {
+  const { serverUrl } = getSyncConfig();
+  return serverUrl ? `${serverUrl}${path}` : path;
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof TypeError) return true;
+  const msg = String((err as any).message || "").toLowerCase();
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("network") ||
+    msg.includes("abort") ||
+    msg.includes("timeout") ||
+    msg.includes("load failed")
+  );
+}
+
+async function req<T>(path: string, init?: RequestInit, timeoutMs = 10000): Promise<T> {
+  const { pin } = getSyncConfig();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...((init?.headers as Record<string, string>) || {}),
+    };
+    if (pin) {
+      headers["X-Sync-Pin"] = pin;
+    }
+    const res = await fetch(resolveUrl(path), {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!res.ok || data?.ok === false) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return data as T;
+  } finally {
+    window.clearTimeout(timer);
   }
-  return data as T;
 }
 
 export const api = {
@@ -28,11 +76,20 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify({ market, refresh }),
-      }
+      },
+      refresh ? 60000 : 25000
     ),
   stockDetail: (market: MarketId, symbol: string) =>
     req<StockDetailResponse>(`/api/stock/${encodeURIComponent(symbol)}?market=${market}`),
   backtests: (market: MarketId) => req<BacktestResponse>(`/api/backtests?market=${market}`),
+  news: (market: MarketId, refresh = false) =>
+    req<MarketNewsResponse>(`/api/news?market=${market}&refresh=${refresh ? "1" : "0"}`, undefined, 25000),
+  stockNews: (market: MarketId, symbol: string, refresh = false) =>
+    req<SymbolNewsResponse>(
+      `/api/news/stock/${encodeURIComponent(symbol)}?market=${market}&refresh=${refresh ? "1" : "0"}`,
+      undefined,
+      15000
+    ),
   createTrade: (payload: {
     market: MarketId;
     symbol: string;
@@ -63,7 +120,8 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify({ market, refresh }),
-      }
+      },
+      refresh ? 90000 : 45000
     ),
   applyCalibration: (
     market: MarketId,
@@ -74,7 +132,8 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify({ market, ...payload }),
-      }
+      },
+      25000
     ),
   snoozeCalibration: (market: MarketId, days = 14) =>
     req<{ ok: boolean; market: MarketId; snoozed_until: string; status: CalibrationStatus }>(
@@ -84,4 +143,246 @@ export const api = {
         body: JSON.stringify({ market, days }),
       }
     ),
+  syncInfo: () => req<SyncInfoResponse>("/api/sync/info"),
+  updateSyncPin: (sync_pin: string) =>
+    req<{ ok: boolean; sync_pin: string }>("/api/sync/pin", {
+      method: "PUT",
+      body: JSON.stringify({ sync_pin }),
+    }),
+  syncBundle: () => req<SyncBundle>("/api/sync/bundle", undefined, 20000),
+  syncPush: (ops: PendingSyncOp[]) =>
+    req<{ ok: boolean; applied_ids: string[]; failed: Array<{ client_op_id: string; error: string }>; bundle: SyncBundle }>(
+      "/api/sync/push",
+      {
+        method: "POST",
+        body: JSON.stringify({ ops }),
+      },
+      25000
+    ),
+
+  async syncWithMac(): Promise<{
+    syncedAt: string;
+    appliedCount: number;
+    failedCount: number;
+    bundle: SyncBundle;
+  }> {
+    const ops = await getPendingOps();
+    if (ops.length > 0) {
+      const res = await this.syncPush(ops);
+      await removeAppliedOps(res.applied_ids || []);
+      await saveBundle(res.bundle);
+      return {
+        syncedAt: res.bundle.synced_at,
+        appliedCount: (res.applied_ids || []).length,
+        failedCount: (res.failed || []).length,
+        bundle: res.bundle,
+      };
+    }
+    const bundle = await this.syncBundle();
+    await saveBundle(bundle);
+    return {
+      syncedAt: bundle.synced_at,
+      appliedCount: 0,
+      failedCount: 0,
+      bundle,
+    };
+  },
+
+  async overviewWithFallback(market: MarketId): Promise<{ data: OverviewResponse; offline: boolean; syncedAt?: string }> {
+    try {
+      const data = await this.overview(market);
+      const cached = await loadBundle();
+      if (cached) {
+        cached.markets[market] = { ...cached.markets[market], overview: data };
+        cached.global_summary = data.global_summary;
+        cached.synced_at = new Date().toISOString();
+        await saveBundle(cached);
+      }
+      return { data, offline: false };
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = await loadBundle();
+        const hit = cached?.markets?.[market]?.overview;
+        if (hit) {
+          return { data: hit, offline: true, syncedAt: cached?.synced_at };
+        }
+      }
+      throw err;
+    }
+  },
+
+  async backtestsWithFallback(market: MarketId): Promise<{ data: BacktestResponse; offline: boolean }> {
+    try {
+      const data = await this.backtests(market);
+      return { data, offline: false };
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = await loadBundle();
+        const hit = cached?.markets?.[market]?.backtests;
+        if (hit) return { data: hit, offline: true };
+      }
+      throw err;
+    }
+  },
+
+  async newsWithFallback(
+    market: MarketId,
+    refresh = false
+  ): Promise<{ data: MarketNewsResponse; offline: boolean }> {
+    try {
+      const data = await this.news(market, refresh);
+      const cached = await loadBundle();
+      if (cached) {
+        cached.markets[market] = { ...cached.markets[market], news: data };
+        await saveBundle(cached);
+      }
+      return { data, offline: false };
+    } catch (err) {
+      if (isNetworkFailure(err) && !refresh) {
+        const cached = await loadBundle();
+        const hit = cached?.markets?.[market]?.news;
+        if (hit) return { data: hit, offline: true };
+      }
+      throw err;
+    }
+  },
+
+  async createTradeOfflineAware(payload: {
+    market: MarketId;
+    symbol: string;
+    engine: "A" | "B" | "MANUAL";
+    entry_date: string;
+    entry_price: number;
+    qty: number;
+    initial_sl?: number | null;
+    be_trigger?: number | null;
+    notes?: string;
+  }): Promise<{ queued: boolean; pendingCount: number }> {
+    try {
+      await this.createTrade(payload);
+      return { queued: false, pendingCount: (await getPendingOps()).length };
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const op: PendingSyncOp = {
+        client_op_id: makeClientOpId(),
+        type: "CREATE_TRADE",
+        market: payload.market,
+        payload,
+        queued_at: new Date().toISOString(),
+        summary: `BUY ${payload.qty} × ${payload.symbol}`,
+      };
+      const queue = await enqueueOp(op);
+      const cached = await loadBundle();
+      if (cached) {
+        await saveBundle(applyOptimisticOpToBundle(cached, op));
+      }
+      return { queued: true, pendingCount: queue.length };
+    }
+  },
+
+  async sellTradeOfflineAware(
+    market: MarketId,
+    id: number,
+    payload: { exit_price: number; exit_date: string; sell_qty: number; exit_reason: string; notes?: string }
+  ): Promise<{ queued: boolean; pendingCount: number }> {
+    try {
+      await this.sellTrade(id, payload);
+      return { queued: false, pendingCount: (await getPendingOps()).length };
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const op: PendingSyncOp = {
+        client_op_id: makeClientOpId(),
+        type: "SELL_TRADE",
+        market,
+        payload: { trade_id: id, ...payload },
+        queued_at: new Date().toISOString(),
+        summary: `SELL #${id} (${payload.sell_qty})`,
+      };
+      const queue = await enqueueOp(op);
+      const cached = await loadBundle();
+      if (cached) {
+        await saveBundle(applyOptimisticOpToBundle(cached, op));
+      }
+      return { queued: true, pendingCount: queue.length };
+    }
+  },
+
+  async patchTradeOfflineAware(
+    market: MarketId,
+    id: number,
+    payload: { current_sl?: number; peak_price?: number; notes?: string }
+  ): Promise<{ queued: boolean; pendingCount: number }> {
+    try {
+      await this.patchTrade(id, payload);
+      return { queued: false, pendingCount: (await getPendingOps()).length };
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const op: PendingSyncOp = {
+        client_op_id: makeClientOpId(),
+        type: "PATCH_TRADE",
+        market,
+        payload: { trade_id: id, ...payload },
+        queued_at: new Date().toISOString(),
+        summary: `UPDATE SL #${id}`,
+      };
+      const queue = await enqueueOp(op);
+      const cached = await loadBundle();
+      if (cached) {
+        await saveBundle(applyOptimisticOpToBundle(cached, op));
+      }
+      return { queued: true, pendingCount: queue.length };
+    }
+  },
+
+  async deleteTradeOfflineAware(
+    market: MarketId,
+    id: number
+  ): Promise<{ queued: boolean; pendingCount: number }> {
+    try {
+      await this.deleteTrade(id);
+      return { queued: false, pendingCount: (await getPendingOps()).length };
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const op: PendingSyncOp = {
+        client_op_id: makeClientOpId(),
+        type: "DELETE_TRADE",
+        market,
+        payload: { trade_id: id },
+        queued_at: new Date().toISOString(),
+        summary: `DELETE #${id}`,
+      };
+      const queue = await enqueueOp(op);
+      const cached = await loadBundle();
+      if (cached) {
+        await saveBundle(applyOptimisticOpToBundle(cached, op));
+      }
+      return { queued: true, pendingCount: queue.length };
+    }
+  },
+
+  async updateSettingsOfflineAware(
+    market: MarketId,
+    payload: Partial<Settings>
+  ): Promise<{ queued: boolean; pendingCount: number }> {
+    try {
+      await this.updateSettings(market, payload);
+      return { queued: false, pendingCount: (await getPendingOps()).length };
+    } catch (err) {
+      if (!isNetworkFailure(err)) throw err;
+      const op: PendingSyncOp = {
+        client_op_id: makeClientOpId(),
+        type: "UPDATE_SETTINGS",
+        market,
+        payload,
+        queued_at: new Date().toISOString(),
+        summary: `SETTINGS (${market})`,
+      };
+      const queue = await enqueueOp(op);
+      const cached = await loadBundle();
+      if (cached) {
+        await saveBundle(applyOptimisticOpToBundle(cached, op));
+      }
+      return { queued: true, pendingCount: queue.length };
+    }
+  },
 };

@@ -1,6 +1,6 @@
 # stocks
 
-Quantitative equity research tools, agent skills, an X/Twitter Chrome-CDP MCP server, and a PostgreSQL call tracker for Indian (**NSE**) equities.
+Quantitative equity research tools, agent skills, a dual-market (**NSE** | **NASDAQ**) web dashboard with offline-first PWA / Android Capacitor companion app, an X/Twitter Chrome-CDP MCP server, and a PostgreSQL call tracker.
 
 > **Disclaimer:** Everything in this repository is for **educational and quantitative research purposes only**. Nothing here constitutes personalized investment advice, SEBI-registered research, or a solicitation to buy or sell securities. Always do your own fundamental due diligence and manage risk carefully.
 
@@ -11,10 +11,59 @@ Quantitative equity research tools, agent skills, an X/Twitter Chrome-CDP MCP se
 | Path | Description |
 |---|---|
 | [`docs/STRATEGY-PLAYBOOK.md`](./docs/STRATEGY-PLAYBOOK.md) | **Strategy Verdict & Execution Playbook** — Final comparison across `v2.4`, `@rlnarayanan`, and passive benchmarks, Core + Satellite allocation templates, stop-loss matrix, checklists, and copy-paste CLI workflows. |
-| [`.agents/skills/nse-stock-analyzer/`](./.agents/skills/nse-stock-analyzer/SKILL.md) | **NSE Stock Analyzer v2.4** — Zero-dependency Python CLI scanner (`analyzer.py`), walk-forward & 5-slot portfolio backtester (`backtest.py`), 10-year survivorship-free Point-in-Time `Nifty 100` study (`backtest_10y.py`), and [full backtest report](./.agents/skills/nse-stock-analyzer/references/backtest-report.md). |
+| [`app/`](./app/) & [`run.sh`](./run.sh) | **Dual-Market (`NSE | NASDAQ`) Web Dashboard** — Python HTTP/SQLite server (`server.py`), self-calibration engine (`calibrator.py`), prioritized news fetcher (`news_fetcher.py`), React + Vite frontend (`app/web/`), offline-first PWA, and Capacitor Android wrapper (`app/web/android/`). |
+| [`scripts/`](./scripts/) | `weekly_orchestrator.py` (unified Engine A + B weekly switcher with `LIQUIDBEES` cash parking), `build_apk.sh` (Android debug APK builder), and `start_app.sh` launcher wrapper. |
+| [`.agents/skills/stocksntrends/`](./.agents/skills/stocksntrends/SKILL.md) | **Stocks-n-Trends (`@stocksntrends`) v1.1 (Engine A)** — Causal weekly price-action analyzer (`snt_analyzer.py`), 10-year walk-forward backtester (`snt_backtest_10y.py`), and proof report. |
+| [`.agents/skills/nse-stock-analyzer/`](./.agents/skills/nse-stock-analyzer/SKILL.md) | **NSE Stock Analyzer v2.4 (Engine B)** — Zero-dependency Python CLI scanner (`analyzer.py`), walk-forward & 5-slot portfolio backtester (`backtest.py`), 10-year survivorship-free Point-in-Time `Nifty 100` study (`backtest_10y.py`), and [full backtest report](./.agents/skills/nse-stock-analyzer/references/backtest-report.md). |
 | [`.agents/skills/rlnarayanan/`](./.agents/skills/rlnarayanan/SKILL.md) | **RL Narayanan (`@rlnarayanan`) Playbook** — Reverse-engineered swing vs compounder framework, India–EU FTA tariff arbitrage checklist, and oversold-flush scanner (`scanner.py`). |
 | [`mcp/x-cdp-stocks-mcp/`](./mcp/x-cdp-stocks-mcp/README.md) | Zero-dependency Node.js 22+ stdio MCP server that reads logged-in X/Twitter posts via your local Chrome DevTools Protocol session and parses stock calls. |
 | [`db/`](./db/README.md) | PostgreSQL schema (`calls`, `price_snapshots`, `watchlist_themes`, `v_calls_summary` view) and idempotent seed script for tracking `@rlnarayanan` calls and themes. |
+
+---
+
+## Dual-Market Web Dashboard, News & Android Sync
+
+A local-first **NSE** and **NASDAQ** dashboard pairing Engine A (`stocksntrends v1.1`) and Engine B (`nse-stock-analyzer v2.4 STRICT F7`) with portfolio tracking, candlestick charts, quantitative self-calibration, a prioritized news feed, and offline-capable Android access.
+
+### Quick Launch (`./run.sh`)
+
+```bash
+./run.sh                          # Check calibration, build UI if missing, start on 127.0.0.1:8787 & open browser
+./run.sh --refresh                # Refresh NSE & NASDAQ OHLC data from Yahoo Finance before starting
+./run.sh --status                 # Print calibration status and reminders, then exit
+./run.sh --calibrate ALL          # Run quantitative self-calibration (NSE, NASDAQ, or ALL) and exit
+./run.sh --port 9000 --no-open    # Custom port without auto-opening a browser tab
+```
+
+### Relevant News Feed
+
+`app/news_fetcher.py` fetches, deduplicates, and prioritizes headlines as **`PORTFOLIO` > `SCANNER` > `MACRO`** using Yahoo Finance search and Google News RSS (20-minute disk cache in `data/news_cache_nse.json` / `data/news_cache_nasdaq.json`; 15-minute in-memory per-symbol cache).
+
+- **API:** `GET /api/news?market=NSE|NASDAQ&refresh=0|1` and `GET /api/news/stock/<SYMBOL>?market=NSE|NASDAQ&refresh=0|1`.
+- **UI:** Dedicated **News** tab (category pills + headline/ticker search) and a **Latest `<SYMBOL>` News** panel inside **Chart & Analysis**.
+- **CLI:** `python3 app/news_fetcher.py --market ALL --force`
+
+### Offline-First PWA & Mac Sync
+
+The frontend caches both markets' overviews, backtests, and news in IndexedDB (`dualmarket_offline_v1`) with a service worker shell (`app/web/public/sw.js`, skipped inside the native Capacitor WebView). When the Mac server is unreachable, the app falls back to the cached snapshot and queues offline trade/settings mutations in `pending_sync_ops` with optimistic UI updates, replaying them idempotently (`applied_sync_ops` table in `data/portfolio.db`) on the next sync.
+
+- **Start LAN sync mode on Mac:**
+  ```bash
+  ./run.sh --lan
+  ```
+  Binds `0.0.0.0:8787`, prints Wi-Fi LAN / Tailscale URLs and the persistent 6-digit Sync PIN (stored in SQLite; override initial seed with `SYNC_PIN`). Non-localhost API requests must send `X-Sync-Pin`; localhost requests do not require a PIN.
+- **Sync endpoints:** `GET /api/sync/info`, `PUT /api/sync/pin`, `GET /api/sync/bundle`, `POST /api/sync/push`.
+- **Standalone Android PWA (HTTPS):** `tailscale serve --bg 8787`, then open the Tailscale HTTPS URL on Android Chrome / Samsung Internet and tap **Install App** / **Add to Home screen**.
+- **Security note:** `--lan` serves cleartext HTTP with PIN authentication and is intended only for trusted home Wi-Fi or private Tailscale networks.
+
+### Android APK (`Capacitor`)
+
+```bash
+./scripts/build_apk.sh
+adb install -r dist/DualMarketScanner.apk
+```
+
+Builds the Vite bundle, syncs the Capacitor 9 Android project (`com.dualmarket.scanner`), compiles the debug APK via Gradle, and outputs the gitignored artifact to `dist/DualMarketScanner.apk`.
 
 ---
 
@@ -158,6 +207,9 @@ Keys are case-insensitive; dates support `YYYY-MM-DD`, `DD-MM-YYYY`, `DD-MMM-YYY
 
 ## Other Components
 
+### `@stocksntrends` v1.1 & Weekly Orchestrator
+Engine A causal weekly price-action framework (`snt_analyzer.py`, `snt_backtest_10y.py`) enforcing 40-WMA regime/trend gates, dual wick + body descending-channel breakouts, Double-Top Neckline `UNSAFE` vetoes, 13-week RS ranking across 5 slots, and `WEEKLY_ATR_TRAIL` stops. Combined with Engine B (`v2.4 F7`) and `LIQUIDBEES` cash parking via [`scripts/weekly_orchestrator.py`](./scripts/weekly_orchestrator.py). See [`.agents/skills/stocksntrends/SKILL.md`](./.agents/skills/stocksntrends/SKILL.md).
+
 ### `@rlnarayanan` Playbook & Scanner
 Codifies the two-speed horizon split (4–8 month swings vs multi-year compounders), tight closing-stop math, India–EU FTA tariff arbitrage checklist, and oversold-flush scanner (`scanner.py` uses a fixed `63`-bar rolling 3M high, row validation, and portable transactional PostgreSQL upserts via `psql` on `PATH`; India–EU FTA NSE tickers corrected to `PDSL`, `BHARATFORG`, and `GVT&D`). See [`.agents/skills/rlnarayanan/SKILL.md`](./.agents/skills/rlnarayanan/SKILL.md).
 
@@ -175,6 +227,8 @@ Schema (`calls`, `price_snapshots`, `watchlist_themes`, `v_calls_summary`) and i
 
 ## Prerequisites
 
-- **NSE Stock Analyzer & Backtests:** Python `3.10+` (zero external dependencies; stdlib only).
+- **Dual-Market Web Dashboard & News Fetcher:** Python `3.11+` (uses `datetime.UTC`; stdlib only, optional `requests`) and Node.js `22+`.
+- **Standalone CLI Analyzers & Backtests:** Python `3.10+` (zero external dependencies; stdlib only).
+- **Android APK Build (optional):** JDK 21 (`brew install openjdk@21`) and Android SDK (`ANDROID_HOME`).
 - **X CDP MCP Server:** Node.js `22+` and Google Chrome with remote debugging enabled.
 - **Call Tracker Database (optional):** PostgreSQL `15+`.

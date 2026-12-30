@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { MarketId, MarketMeta, Settings, Trade } from "../types";
+import { api } from "../api";
+import { getSyncConfig, setSyncConfig } from "../offlineStore";
+import type { MarketId, MarketMeta, Settings, SyncInfoResponse, Trade } from "../types";
 
 function attachBackdropDismissFallback(dialog: HTMLDialogElement | null) {
   if (!dialog) return () => {};
@@ -475,6 +477,227 @@ export function SettingsModal({
           </button>
         </div>
       </form>
+    </dialog>
+  );
+}
+
+export function SyncModal({
+  open,
+  isOffline,
+  lastSyncedAt,
+  pendingCount,
+  onClose,
+  onSyncNow,
+  onConfigSaved,
+}: {
+  open: boolean;
+  isOffline: boolean;
+  lastSyncedAt: string | null;
+  pendingCount: number;
+  onClose: () => void;
+  onSyncNow: () => Promise<void>;
+  onConfigSaved: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement | null>(null);
+  const [serverUrl, setServerUrl] = useState("");
+  const [pin, setPin] = useState("");
+  const [macPin, setMacPin] = useState("");
+  const [syncInfo, setSyncInfo] = useState<SyncInfoResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open) {
+      const cfg = getSyncConfig();
+      setServerUrl(cfg.serverUrl);
+      setPin(cfg.pin);
+      setMsg("");
+      api
+        .syncInfo()
+        .then((info) => {
+          setSyncInfo(info);
+          setMacPin(info.sync_pin);
+        })
+        .catch(() => {
+          setSyncInfo(null);
+        });
+      if (!d.open) d.showModal();
+    } else if (d.open) {
+      d.close();
+    }
+    return attachBackdropDismissFallback(d);
+  }, [open]);
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSyncConfig({ serverUrl, pin });
+    onConfigSaved();
+    setMsg("Connection settings saved.");
+  };
+
+  const handleSync = async () => {
+    setSyncConfig({ serverUrl, pin });
+    setBusy(true);
+    setMsg("");
+    try {
+      await onSyncNow();
+      setMsg("Sync complete.");
+      api
+        .syncInfo()
+        .then((info) => {
+          setSyncInfo(info);
+          setMacPin(info.sync_pin);
+        })
+        .catch(() => {});
+    } catch (err: any) {
+      setMsg(err?.message || "Sync failed — check URL, PIN, and Wi-Fi/Tailscale.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateMacPin = async () => {
+    if (!macPin.trim()) return;
+    setPinBusy(true);
+    try {
+      const res = await api.updateSyncPin(macPin.trim());
+      setMacPin(res.sync_pin);
+      if (syncInfo) setSyncInfo({ ...syncInfo, sync_pin: res.sync_pin });
+      setMsg("Mac Sync PIN updated.");
+    } catch (err: any) {
+      setMsg(err?.message || "Failed to update Mac PIN.");
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const copyText = (val: string, label: string) => {
+    navigator.clipboard?.writeText(val).then(
+      () => setMsg(`Copied ${label}.`),
+      () => setMsg(`Copy failed — select manually: ${val}`)
+    );
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="sync-dialog-title"
+      {...({ closedby: "any" } as Record<string, string>)}
+      onClose={() => {
+        if (ref.current) ref.current.returnValue = "";
+        onClose();
+      }}
+    >
+      <h1 id="sync-dialog-title">Offline Cache & Mac Sync</h1>
+      <div className="sync-status-grid">
+        <div className="sync-stat">
+          <span className="muted">Status</span>
+          <strong className={isOffline ? "neg" : "pos"}>{isOffline ? "Offline (cached)" : "Online"}</strong>
+        </div>
+        <div className="sync-stat">
+          <span className="muted">Pending Queue</span>
+          <strong className={pendingCount > 0 ? "pos" : ""}>{pendingCount} op(s)</strong>
+        </div>
+        <div className="sync-stat" style={{ gridColumn: "1 / -1" }}>
+          <span className="muted">Last Synced</span>
+          <strong>{lastSyncedAt ? lastSyncedAt.replace("T", " ").slice(0, 19) : "Not synced yet"}</strong>
+        </div>
+      </div>
+
+      <form className="form-grid" onSubmit={handleSave} style={{ marginTop: "0.75rem" }}>
+        <div className="field">
+          <label htmlFor="sync-url">Mac Server URL (leave blank on Mac browser)</label>
+          <input
+            id="sync-url"
+            value={serverUrl}
+            onChange={(e) => setServerUrl(e.target.value)}
+            placeholder="http://192.168.1.5:8787 or Tailscale IP"
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="sync-pin">Sync PIN (required from phone)</label>
+          <input
+            id="sync-pin"
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            placeholder="6-digit PIN shown by ./run.sh --lan"
+          />
+        </div>
+        <div className="toolbar" style={{ justifyContent: "space-between" }}>
+          <button type="submit" className="btn">
+            Save Connection
+          </button>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={handleSync}>
+            {busy ? "Syncing..." : "Sync with Mac Now"}
+          </button>
+        </div>
+      </form>
+
+      {syncInfo && (
+        <div className="sync-info-box">
+          <div className="muted" style={{ fontSize: "0.76rem", marginBottom: "0.45rem" }}>
+            Run <code>./run.sh --lan</code> on your Mac, then enter on your Android app:
+          </div>
+          {syncInfo.lan_url && (
+            <div className="sync-info-row">
+              <span>
+                Wi-Fi LAN: <code>{syncInfo.lan_url}</code>
+              </span>
+              <button type="button" className="btn btn-sm" onClick={() => copyText(syncInfo.lan_url!, "LAN URL")}>
+                Copy
+              </button>
+            </div>
+          )}
+          {syncInfo.tailscale_url && (
+            <div className="sync-info-row">
+              <span>
+                Tailscale: <code>{syncInfo.tailscale_url}</code>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => copyText(syncInfo.tailscale_url!, "Tailscale URL")}
+              >
+                Copy
+              </button>
+            </div>
+          )}
+          <div className="sync-info-row" style={{ marginTop: "0.4rem" }}>
+            <input
+              aria-label="Mac Sync PIN"
+              style={{ flex: 1, minWidth: 0 }}
+              value={macPin}
+              onChange={(e) => setMacPin(e.target.value)}
+            />
+            <button type="button" className="btn btn-sm" onClick={() => copyText(macPin, "PIN")}>
+              Copy
+            </button>
+            <button type="button" className="btn btn-sm" disabled={pinBusy} onClick={handleUpdateMacPin}>
+              {pinBusy ? "..." : "Set PIN"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {msg && (
+        <p className="muted" style={{ margin: "0.65rem 0 0", fontSize: "0.82rem" }}>
+          {msg}
+        </p>
+      )}
+
+      <p className="muted" style={{ margin: "0.75rem 0 0", fontSize: "0.76rem", lineHeight: 1.4 }}>
+        For offline standalone PWA install on Android Chrome / Samsung Internet, serve over HTTPS via Tailscale Serve (
+        <code>tailscale serve --bg 8787</code>) and tap <strong>Install App</strong> / <strong>Add to Home screen</strong>.
+      </p>
+
+      <div className="dialog-actions">
+        <button type="button" className="btn" onClick={onClose}>
+          Close
+        </button>
+      </div>
     </dialog>
   );
 }

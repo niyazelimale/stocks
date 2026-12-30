@@ -1,20 +1,40 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import CandlestickChart from "./components/CandlestickChart";
-import { BuyModal, type BuyModalPrefill, SellModal, SettingsModal } from "./components/Modals";
+import { BuyModal, type BuyModalPrefill, SellModal, SettingsModal, SyncModal } from "./components/Modals";
+import { getPendingOps, loadBundle } from "./offlineStore";
 import type {
   BacktestResponse,
   CalibrationStatus,
   MarketId,
+  MarketNewsResponse,
+  NewsItem,
   OverviewResponse,
   ScannedStock,
   StockDetailResponse,
   Trade,
 } from "./types";
 
-type TabId = "scanner" | "portfolio" | "chart" | "backtests" | "calibration";
+type TabId = "scanner" | "portfolio" | "chart" | "news" | "backtests" | "calibration";
+type NewsFilter = "ALL" | "PORTFOLIO" | "SCANNER" | "MACRO";
 type ScanView = "recommended" | "engine_a" | "engine_b" | "all";
 type SortDir = "ascending" | "descending";
+
+function fmtRelativeTime(tsSec: number): string {
+  if (!tsSec) return "";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - tsSec));
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function newsBadgeClass(cat: string) {
+  if (cat === "PORTFOLIO") return "badge badge-green";
+  if (cat === "SCANNER") return "badge badge-blue";
+  if (cat === "MACRO") return "badge badge-amber";
+  return "badge";
+}
 
 const fmtMoney = (n: number | null | undefined, currency: "INR" | "USD" = "INR", digits = 0) =>
   n === null || n === undefined
@@ -56,6 +76,21 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   const [calibrating, setCalibrating] = useState(false);
   const [calibration, setCalibration] = useState<CalibrationStatus | null>(null);
+  const [news, setNews] = useState<MarketNewsResponse | null>(null);
+  const [newsLoading, setNewsLoading] = useState(false);
+  const [newsFilter, setNewsFilter] = useState<NewsFilter>("ALL");
+  const [newsSearch, setNewsSearch] = useState("");
+  const [stockNews, setStockNews] = useState<NewsItem[]>([]);
+  const [stockNewsLoading, setStockNewsLoading] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<any>(null);
+  const [isStandalone, setIsStandalone] = useState(
+    () => typeof window !== "undefined" && window.matchMedia?.("(display-mode: standalone)").matches
+  );
+  const [autoSyncedOnce, setAutoSyncedOnce] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
   const [sortStatus, setSortStatus] = useState("");
 
@@ -83,16 +118,45 @@ export default function App() {
     window.setTimeout(() => setToast(null), 3500);
   }, []);
 
+  const refreshSyncMeta = useCallback(async () => {
+    const ops = await getPendingOps();
+    setPendingCount(ops.length);
+    const b = await loadBundle();
+    if (b?.synced_at) setLastSyncedAt(b.synced_at);
+  }, []);
+
   const loadOverview = useCallback(
     async (targetMarket: MarketId) => {
       try {
-        const data = await api.overview(targetMarket);
-        setOverview(data);
-        if (data.calibration) setCalibration(data.calibration);
+        const res = await api.overviewWithFallback(targetMarket);
+        setOverview(res.data);
+        setIsOffline(res.offline);
+        if (res.syncedAt) setLastSyncedAt(res.syncedAt);
+        if (res.data.calibration) setCalibration(res.data.calibration);
       } catch (err: any) {
-        notify(err.message || `Failed to load ${targetMarket} overview`, true);
+        setIsOffline(true);
+        notify(err.message || `Failed to load ${targetMarket} overview (no offline cache yet)`, true);
       } finally {
         setLoading(false);
+        refreshSyncMeta();
+      }
+    },
+    [notify, refreshSyncMeta]
+  );
+
+  const loadNews = useCallback(
+    async (targetMarket: MarketId, refresh = false) => {
+      setNewsLoading(true);
+      try {
+        const res = await api.newsWithFallback(targetMarket, refresh);
+        setNews(res.data);
+        if (refresh) {
+          notify(`[${targetMarket}] Fetched ${res.data.counts.total} headlines`);
+        }
+      } catch (err: any) {
+        notify(err.message || `Failed to load ${targetMarket} news`, true);
+      } finally {
+        setNewsLoading(false);
       }
     },
     [notify]
@@ -103,6 +167,8 @@ export default function App() {
       const clean = sym.trim().toUpperCase();
       if (!clean) return;
       setDetailLoading(true);
+      setStockNewsLoading(true);
+      setStockNews([]);
       try {
         const data = await api.stockDetail(targetMarket, clean);
         setDetail(data);
@@ -113,9 +179,33 @@ export default function App() {
       } finally {
         setDetailLoading(false);
       }
+      api
+        .stockNews(targetMarket, clean, false)
+        .then((res) => setStockNews(res.items || []))
+        .catch(() => setStockNews([]))
+        .finally(() => setStockNewsLoading(false));
     },
     [notify]
   );
+
+  const handleSyncNow = useCallback(async () => {
+    const res = await api.syncWithMac();
+    setIsOffline(false);
+    setLastSyncedAt(res.syncedAt);
+    const mData = res.bundle.markets[market];
+    if (mData?.overview) {
+      setOverview(mData.overview);
+      if (mData.overview.calibration) setCalibration(mData.overview.calibration);
+    }
+    if (mData?.backtests) setBacktests(mData.backtests);
+    if (mData?.news) setNews(mData.news);
+    await refreshSyncMeta();
+    notify(
+      res.appliedCount > 0
+        ? `Synced with Mac · pushed ${res.appliedCount} offline change(s)${res.failedCount ? `, ${res.failedCount} failed` : ""}`
+        : `Synced with Mac (${res.syncedAt.slice(11, 19)})`
+    );
+  }, [market, notify, refreshSyncMeta]);
 
   const switchMarket = (next: MarketId) => {
     if (next === market) return;
@@ -129,6 +219,9 @@ export default function App() {
     setDetail(null);
     setBacktests(null);
     setCalibration(null);
+    setNews(null);
+    setNewsSearch("");
+    setStockNews([]);
     setLoading(true);
     setChartSymbol(next === "NASDAQ" ? "NVDA" : "RELIANCE");
     setChartSearch(next === "NASDAQ" ? "NVDA" : "RELIANCE");
@@ -139,11 +232,51 @@ export default function App() {
   }, [market, loadOverview]);
 
   useEffect(() => {
+    refreshSyncMeta();
+  }, [refreshSyncMeta]);
+
+  // Capture browser PWA install prompt (Chrome / Samsung Internet)
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      setIsStandalone(true);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  // Quietly cache full NSE + NASDAQ + Backtests + News bundle once per session when online
+  useEffect(() => {
+    if (!overview || isOffline || autoSyncedOnce) return;
+    setAutoSyncedOnce(true);
+    api
+      .syncWithMac()
+      .then((res) => {
+        setLastSyncedAt(res.syncedAt);
+        refreshSyncMeta();
+      })
+      .catch(() => {
+        // Silent background pre-cache failure is fine
+      });
+  }, [overview, isOffline, autoSyncedOnce, refreshSyncMeta]);
+
+  useEffect(() => {
     if (tab === "backtests" && (!backtests || backtests.market !== market)) {
       api
-        .backtests(market)
-        .then(setBacktests)
+        .backtestsWithFallback(market)
+        .then((res) => setBacktests(res.data))
         .catch((err: any) => notify(err.message || "Failed to load backtests", true));
+    }
+    if (tab === "news" && (!news || news.market !== market)) {
+      loadNews(market, false);
     }
     if (tab === "calibration" && (!calibration || calibration.market !== market)) {
       api
@@ -158,7 +291,7 @@ export default function App() {
         (market === "NASDAQ" ? "NVDA" : "RELIANCE");
       loadDetail(market, seed);
     }
-  }, [tab, market, backtests, calibration, detail, overview, loadDetail, notify]);
+  }, [tab, market, backtests, calibration, news, detail, overview, loadDetail, loadNews, notify]);
 
   const openChartFor = (sym: string) => {
     setTab("chart");
@@ -282,6 +415,18 @@ export default function App() {
     });
   }, [overview, scanView, search, sortCol, sortDir, openSyms]);
 
+  const filteredNews = useMemo(() => {
+    const items = news?.items || [];
+    const q = newsSearch.trim().toUpperCase();
+    return items.filter((it) => {
+      if (newsFilter !== "ALL" && it.category !== newsFilter) return false;
+      if (q && !it.title.toUpperCase().includes(q) && !(it.symbol || "").toUpperCase().includes(q) && !it.publisher.toUpperCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [news, newsFilter, newsSearch]);
+
   const handleSort = (col: keyof ScannedStock, label: string) => {
     const nextDir: SortDir = sortCol === col && sortDir === "descending" ? "ascending" : "descending";
     setSortCol(col);
@@ -385,6 +530,30 @@ export default function App() {
           >
             + Log Buy
           </button>
+          {installPrompt && !isStandalone && (
+            <button
+              type="button"
+              className="btn btn-success"
+              onClick={async () => {
+                try {
+                  await installPrompt.prompt();
+                  const choice = await installPrompt.userChoice;
+                  if (choice?.outcome === "accepted") {
+                    setInstallPrompt(null);
+                    setIsStandalone(true);
+                    notify("DualMarket installed to your Home screen / App Drawer");
+                  }
+                } catch {
+                  // ignore cancelled prompt
+                }
+              }}
+            >
+              Install App
+            </button>
+          )}
+          <button type="button" className="btn" onClick={() => setSyncOpen(true)}>
+            {isOffline ? "Offline · Sync" : pendingCount > 0 ? `Sync (${pendingCount})` : "Sync"}
+          </button>
           <button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
             Settings
           </button>
@@ -396,6 +565,20 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Offline Status Banner */}
+      {isOffline && (
+        <section className="offline-banner" role="status" aria-live="polite">
+          <span>
+            <strong>Offline mode</strong> · Showing cached snapshot
+            {lastSyncedAt ? ` from ${lastSyncedAt.replace("T", " ").slice(0, 16)}` : ""}
+            {pendingCount > 0 ? ` · ${pendingCount} change(s) queued to sync` : ""}
+          </span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setSyncOpen(true)}>
+            Retry / Sync
+          </button>
+        </section>
+      )}
 
       {/* Compact Global Combined Summary Strip */}
       {g && (
@@ -527,6 +710,9 @@ export default function App() {
         </button>
         <button type="button" role="tab" aria-selected={tab === "chart"} className="tab-btn" onClick={() => setTab("chart")}>
           Chart & Analysis
+        </button>
+        <button type="button" role="tab" aria-selected={tab === "news"} className="tab-btn" onClick={() => setTab("news")}>
+          News{news?.counts.total ? ` (${news.counts.total})` : ""}
         </button>
         <button type="button" role="tab" aria-selected={tab === "backtests"} className="tab-btn" onClick={() => setTab("backtests")}>
           {market} 10Y Backtest
@@ -789,12 +975,16 @@ export default function App() {
                                 type="button"
                                 className="btn btn-sm btn-success"
                                 onClick={async () => {
-                                  await api.patchTrade(tr.id, {
+                                  const res = await api.patchTradeOfflineAware(market, tr.id, {
                                     current_sl: tr.suggested_trail_sl,
                                     peak_price: tr.computed_peak,
                                   });
                                   await loadOverview(market);
-                                  notify(`Updated ${tr.symbol} SL to ${symPrefix}${tr.suggested_trail_sl}`);
+                                  notify(
+                                    res.queued
+                                      ? `Queued offline SL update for ${tr.symbol}`
+                                      : `Updated ${tr.symbol} SL to ${symPrefix}${tr.suggested_trail_sl}`
+                                  );
                                 }}
                               >
                                 Update SL
@@ -808,9 +998,9 @@ export default function App() {
                               className="btn btn-sm btn-danger"
                               onClick={async () => {
                                 if (!window.confirm(`Delete ${tr.symbol} trade?`)) return;
-                                await api.deleteTrade(tr.id);
+                                const res = await api.deleteTradeOfflineAware(market, tr.id);
                                 await loadOverview(market);
-                                notify(`Deleted ${tr.symbol}`);
+                                notify(res.queued ? `Queued offline delete for ${tr.symbol}` : `Deleted ${tr.symbol}`);
                               }}
                             >
                               Delete
@@ -879,9 +1069,9 @@ export default function App() {
                             className="btn btn-sm btn-danger"
                             onClick={async () => {
                               if (!window.confirm(`Delete closed ${tr.symbol} record?`)) return;
-                              await api.deleteTrade(tr.id);
+                              const res = await api.deleteTradeOfflineAware(market, tr.id);
                               await loadOverview(market);
-                              notify(`Deleted ${tr.symbol}`);
+                              notify(res.queued ? `Queued offline delete for ${tr.symbol}` : `Deleted ${tr.symbol}`);
                             }}
                           >
                             Delete
@@ -1065,7 +1255,120 @@ export default function App() {
               </div>
             </section>
           )}
+          {detail && (
+            <section className="panel">
+              <div className="panel-header">
+                <h2>Latest {chartSymbol} News</h2>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={stockNewsLoading}
+                  onClick={() => {
+                    setStockNewsLoading(true);
+                    api
+                      .stockNews(market, chartSymbol, true)
+                      .then((res) => setStockNews(res.items || []))
+                      .catch(() => setStockNews([]))
+                      .finally(() => setStockNewsLoading(false));
+                  }}
+                >
+                  {stockNewsLoading ? "Loading..." : "Refresh"}
+                </button>
+              </div>
+              {stockNewsLoading && stockNews.length === 0 ? (
+                <p className="muted" style={{ margin: 0 }}>Fetching latest headlines for {chartSymbol}...</p>
+              ) : stockNews.length === 0 ? (
+                <p className="muted" style={{ margin: 0 }}>No recent headlines available (or offline).</p>
+              ) : (
+                <div className="news-list">
+                  {stockNews.map((it) => (
+                    <article key={it.id} className="news-card">
+                      <div className="news-card-meta">
+                        <span>{it.publisher}</span>
+                        <span>·</span>
+                        <span>{fmtRelativeTime(it.published_ts)}</span>
+                      </div>
+                      <a className="news-card-title" href={it.link} target="_blank" rel="noopener noreferrer">
+                        {it.title}
+                      </a>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
         </>
+      )}
+
+      {/* TAB: NEWS FEED */}
+      {tab === "news" && (
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2>{market} Relevant News Feed</h2>
+              <p className="muted" style={{ margin: "0.15rem 0 0", fontSize: "0.78rem" }}>
+                Priority: Open Portfolio ({news?.counts.portfolio ?? 0}) · Scanner ({news?.counts.scanner ?? 0}) · Macro ({news?.counts.macro ?? 0})
+                {news?.fetched_at ? ` · Updated ${news.fetched_at.replace("T", " ").slice(0, 16)}` : ""}
+              </p>
+            </div>
+            <div className="toolbar">
+              <div className="news-filter-pills" role="group" aria-label="Filter news category">
+                {(["ALL", "PORTFOLIO", "SCANNER", "MACRO"] as NewsFilter[]).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`btn btn-sm ${newsFilter === f ? "btn-primary" : ""}`}
+                    onClick={() => setNewsFilter(f)}
+                  >
+                    {f === "ALL" ? "All" : f === "PORTFOLIO" ? "Portfolio" : f === "SCANNER" ? "Scanner" : "Macro"}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="search"
+                placeholder="Filter headlines..."
+                aria-label="Filter news headlines"
+                value={newsSearch}
+                onChange={(e) => setNewsSearch(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={newsLoading}
+                onClick={() => loadNews(market, true)}
+              >
+                {newsLoading ? "Refreshing..." : "Refresh News"}
+              </button>
+            </div>
+          </div>
+
+          {newsLoading && !news ? (
+            <p className="muted">Fetching relevant {market} headlines...</p>
+          ) : filteredNews.length === 0 ? (
+            <p className="muted">No headlines match this filter yet. Tap “Refresh News” when online.</p>
+          ) : (
+            <div className="news-list">
+              {filteredNews.map((it) => (
+                <article key={it.id} className="news-card">
+                  <div className="news-card-meta">
+                    <span className={newsBadgeClass(it.category)}>{it.category}</span>
+                    {it.symbol && (
+                      <button type="button" className="badge sym-link" onClick={() => openChartFor(it.symbol!)}>
+                        {it.symbol}
+                      </button>
+                    )}
+                    <span>{it.publisher}</span>
+                    <span>·</span>
+                    <span>{fmtRelativeTime(it.published_ts)}</span>
+                  </div>
+                  <a className="news-card-title" href={it.link} target="_blank" rel="noopener noreferrer">
+                    {it.title}
+                  </a>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* TAB 4: 10Y BACKTEST PROOF */}
@@ -1578,9 +1881,13 @@ export default function App() {
         prefill={buyPrefill}
         onClose={() => setBuyOpen(false)}
         onSubmit={async (payload) => {
-          await api.createTrade(payload);
+          const res = await api.createTradeOfflineAware(payload);
           await loadOverview(market);
-          notify(`[${market}] Logged buy: ${payload.qty} × ${payload.symbol}`);
+          notify(
+            res.queued
+              ? `[${market}] Queued offline buy: ${payload.qty} × ${payload.symbol}`
+              : `[${market}] Logged buy: ${payload.qty} × ${payload.symbol}`
+          );
         }}
       />
 
@@ -1589,9 +1896,13 @@ export default function App() {
         currencySymbol={symPrefix}
         onClose={() => setSellTradeTarget(null)}
         onSubmit={async (id, payload) => {
-          await api.sellTrade(id, payload);
+          const res = await api.sellTradeOfflineAware(market, id, payload);
           await loadOverview(market);
-          notify(`[${market}] Recorded exit for ${sellTradeTarget?.symbol}`);
+          notify(
+            res.queued
+              ? `[${market}] Queued offline exit for ${sellTradeTarget?.symbol}`
+              : `[${market}] Recorded exit for ${sellTradeTarget?.symbol}`
+          );
         }}
       />
 
@@ -1602,10 +1913,22 @@ export default function App() {
         settings={overview?.settings || null}
         onClose={() => setSettingsOpen(false)}
         onSubmit={async (payload) => {
-          await api.updateSettings(market, payload);
+          const res = await api.updateSettingsOfflineAware(market, payload);
           await loadOverview(market);
-          notify(`[${market}] Portfolio settings saved`);
+          notify(
+            res.queued ? `[${market}] Settings queued offline` : `[${market}] Portfolio settings saved`
+          );
         }}
+      />
+
+      <SyncModal
+        open={syncOpen}
+        isOffline={isOffline}
+        lastSyncedAt={lastSyncedAt}
+        pendingCount={pendingCount}
+        onClose={() => setSyncOpen(false)}
+        onSyncNow={handleSyncNow}
+        onConfigSaved={() => loadOverview(market)}
       />
 
       {toast && <div className={`toast ${toast.isError ? "error" : ""}`}>{toast.msg}</div>}

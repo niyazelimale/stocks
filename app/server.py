@@ -22,7 +22,11 @@ import datetime as dtmod
 import json
 import mimetypes
 import os
+import re
+import secrets
+import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -47,12 +51,15 @@ NASDAQ_BACKTEST_PATH = DATA_DIR / "nasdaq_backtest_10y.json"
 DB_PATH = DATA_DIR / "portfolio.db"
 WEB_DIST_DIR = REPO_ROOT / "app" / "web" / "dist"
 
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
 sys.path.insert(0, str(REPO_ROOT / "app"))
 sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "stocksntrends" / "scripts"))
 sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "nse-stock-analyzer" / "scripts"))
 
 import analyzer as f7_analyzer  # noqa: E402
 import calibrator  # noqa: E402
+import news_fetcher  # noqa: E402
 import snt_analyzer  # noqa: E402
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -265,12 +272,24 @@ def init_db() -> None:
                   notes TEXT,
                   created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS applied_sync_ops (
+                  client_op_id TEXT PRIMARY KEY,
+                  market TEXT NOT NULL,
+                  op_type TEXT NOT NULL,
+                  applied_at TEXT NOT NULL
+                );
                 """
             )
             # Safe migration for pre-existing trades table without `market` column
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(trades)").fetchall()}
             if "market" not in cols:
                 conn.execute("ALTER TABLE trades ADD COLUMN market TEXT NOT NULL DEFAULT 'NSE'")
+
+            # Seed persistent Sync PIN (6-digit numeric) if missing
+            pin_row = conn.execute("SELECT value FROM settings WHERE key='sync_pin'").fetchone()
+            if not pin_row:
+                default_pin = os.environ.get("SYNC_PIN", "").strip() or str(secrets.randbelow(900000) + 100000)
+                conn.execute("INSERT INTO settings (key, value) VALUES ('sync_pin', ?)", (default_pin,))
 
             # Migrate legacy settings table into market_settings('NSE', ...)
             legacy = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
@@ -1167,9 +1186,225 @@ def get_backtests(market: str) -> Dict[str, Any]:
     return {"ok": True, **NSE_BACKTEST_STATIC_DATA}
 
 
+def get_sync_pin() -> str:
+    with _DB_LOCK:
+        conn = get_db()
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key='sync_pin'").fetchone()
+            return str(row["value"]) if row else ""
+        finally:
+            conn.close()
+
+
+def set_sync_pin(pin: str) -> str:
+    clean = re.sub(r"\s+", "", str(pin or ""))[:16]
+    with _DB_LOCK:
+        conn = get_db()
+        try:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('sync_pin', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (clean,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return clean
+
+
+def detect_lan_ips() -> Dict[str, Optional[str]]:
+    lan_ip: Optional[str] = None
+    tailscale_ip: Optional[str] = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip and not ip.startswith("127."):
+            lan_ip = ip
+    except Exception:
+        pass
+    if not lan_ip:
+        try:
+            _, _, addrs = socket.gethostbyname_ex(socket.gethostname())
+            for a in addrs:
+                if a and not a.startswith("127.") and not a.startswith("169.254."):
+                    if a.startswith("100."):
+                        tailscale_ip = a
+                    elif not lan_ip:
+                        lan_ip = a
+        except Exception:
+            pass
+    try:
+        out = subprocess.check_output(["ifconfig"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+        for m in re.finditer(r"inet\s+(100\.\d+\.\d+\.\d+)\s", out):
+            tailscale_ip = m.group(1)
+            break
+    except Exception:
+        pass
+    return {"lan_ip": lan_ip, "tailscale_ip": tailscale_ip}
+
+
+def _scanner_news_symbols(scan: Dict[str, Any]) -> List[str]:
+    syms: List[str] = []
+    for key in ("engine_a_candidates", "engine_b_candidates"):
+        for r in (scan.get(key) or []):
+            s = str(r.get("symbol") or "").upper()
+            if s and s not in syms:
+                syms.append(s)
+    if len(syms) < 6:
+        near = [
+            r for r in (scan.get("all_scanned") or [])
+            if r.get("engine_a_verdict") in ("SKIP_BEAR_MARKET", "FLAG_FORMING_WAIT")
+        ]
+        near.sort(key=lambda x: -(x.get("engine_a_rs13w") if x.get("engine_a_rs13w") is not None else -999.0))
+        for r in near:
+            s = str(r.get("symbol") or "").upper()
+            if s and s not in syms:
+                syms.append(s)
+            if len(syms) >= 8:
+                break
+    return syms[:8]
+
+
+def build_market_news(market: str, force: bool = False, cache_only: bool = False) -> Dict[str, Any]:
+    m = norm_market(market)
+    if cache_only and not force:
+        cached = news_fetcher.load_cached_market_news(m)
+        if cached:
+            return cached
+        return {
+            "ok": True,
+            "market": m,
+            "fetched_at": "",
+            "counts": {"total": 0, "portfolio": 0, "scanner": 0, "macro": 0},
+            "portfolio_symbols": [],
+            "scanner_symbols": [],
+            "items": [],
+        }
+    with _DB_LOCK:
+        conn = get_db()
+        try:
+            port_syms = [
+                str(r["symbol"]).upper()
+                for r in conn.execute("SELECT DISTINCT symbol FROM trades WHERE status='OPEN' AND market=?", (m,)).fetchall()
+            ]
+        finally:
+            conn.close()
+    scan = run_full_scan(market=m, force=False)
+    scan_syms = _scanner_news_symbols(scan)
+    return news_fetcher.get_market_news(m, port_syms, scan_syms, force=force)
+
+
+def build_sync_bundle(include_news: bool = True) -> Dict[str, Any]:
+    global_summary = compute_global_summary()
+    markets_payload: Dict[str, Any] = {}
+    for m in ("NSE", "NASDAQ"):
+        settings = read_settings(m)
+        scan = run_full_scan(market=m, force=False)
+        open_tr, closed_tr, kpis = enrich_trades(m)
+        overview = {
+            "ok": True,
+            "market": m,
+            "market_meta": market_meta_public(m),
+            "settings": settings,
+            "kpis": kpis,
+            "open_trades": open_tr,
+            "closed_trades": closed_tr,
+            "scan": scan,
+            "calibration": calibrator.get_calibration_status(m),
+            "global_summary": global_summary,
+        }
+        entry: Dict[str, Any] = {
+            "overview": overview,
+            "backtests": get_backtests(m),
+        }
+        if include_news:
+            entry["news"] = build_market_news(m, force=False, cache_only=True)
+        markets_payload[m] = entry
+    return {
+        "ok": True,
+        "synced_at": dtmod.datetime.now().isoformat(timespec="seconds"),
+        "global_summary": global_summary,
+        "markets": markets_payload,
+    }
+
+
+def apply_sync_ops(ops: List[Dict[str, Any]]) -> Dict[str, Any]:
+    applied_ids: List[str] = []
+    failed: List[Dict[str, Any]] = []
+    now_iso = dtmod.datetime.now().isoformat(timespec="seconds")
+
+    for op in ops:
+        op_id = str(op.get("client_op_id") or "").strip()
+        op_type = str(op.get("type") or "").strip().upper()
+        market = norm_market(op.get("market"))
+        payload = op.get("payload") or {}
+        if not op_id or not op_type:
+            failed.append({"client_op_id": op_id, "error": "Missing client_op_id or type"})
+            continue
+
+        with _DB_LOCK:
+            conn = get_db()
+            try:
+                seen = conn.execute("SELECT 1 FROM applied_sync_ops WHERE client_op_id=?", (op_id,)).fetchone()
+            finally:
+                conn.close()
+        if seen:
+            applied_ids.append(op_id)
+            continue
+
+        try:
+            code = 400
+            res: Dict[str, Any] = {"ok": False, "error": f"Unknown op type: {op_type}"}
+            if op_type == "CREATE_TRADE":
+                payload = {**payload, "market": market}
+                code, res = create_trade(payload)
+            elif op_type == "SELL_TRADE":
+                tid = int(payload.get("trade_id") or payload.get("id"))
+                code, res = sell_trade(tid, payload)
+            elif op_type == "PATCH_TRADE":
+                tid = int(payload.get("trade_id") or payload.get("id"))
+                code, res = patch_trade(tid, payload)
+            elif op_type == "DELETE_TRADE":
+                tid = int(payload.get("trade_id") or payload.get("id"))
+                code, res = delete_trade(tid)
+            elif op_type == "UPDATE_SETTINGS":
+                updated = write_settings(market, payload)
+                code, res = 200, {"ok": True, "settings": updated}
+
+            if 200 <= code < 300 and res.get("ok", True):
+                with _DB_LOCK:
+                    conn = get_db()
+                    try:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO applied_sync_ops (client_op_id, market, op_type, applied_at) VALUES (?, ?, ?, ?)",
+                            (op_id, market, op_type, now_iso),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                applied_ids.append(op_id)
+            else:
+                failed.append({"client_op_id": op_id, "error": res.get("error", f"HTTP {code}")})
+        except Exception as exc:
+            failed.append({"client_op_id": op_id, "error": str(exc)})
+
+    return {
+        "ok": True,
+        "applied_ids": applied_ids,
+        "failed": failed,
+        "bundle": build_sync_bundle(include_news=True),
+    }
+
+
 class AppHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stdout.write(f"[{dtmod.datetime.now().strftime('%H:%M:%S')}] {fmt % args}\n")
+
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Sync-Pin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 
     def _send_json(self, code: int, payload: Any) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -1177,8 +1412,32 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(raw)
+
+    def _is_localhost(self) -> bool:
+        addr = self.client_address[0] if self.client_address else ""
+        return addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _check_auth(self, path: str) -> bool:
+        if not path.startswith("/api/") or path == "/api/health":
+            return True
+        if self._is_localhost():
+            return True
+        pin = get_sync_pin()
+        if not pin:
+            return True
+        supplied = str(self.headers.get("X-Sync-Pin") or "").strip()
+        if supplied and secrets.compare_digest(supplied, pin):
+            return True
+        self._send_json(401, {"ok": False, "error": "Invalid or missing Sync PIN"})
+        return False
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._send_cors_headers()
+        self.end_headers()
 
     def _read_json(self) -> Dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
@@ -1198,10 +1457,16 @@ class AppHandler(BaseHTTPRequestHandler):
         if not str(target).startswith(str(WEB_DIST_DIR.resolve())) or not target.is_file():
             target = WEB_DIST_DIR / "index.html"
         mime, _ = mimetypes.guess_type(str(target))
+        if target.suffix == ".webmanifest":
+            mime = "application/manifest+json"
         data = target.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", f"{mime or 'application/octet-stream'}")
         self.send_header("Content-Length", str(len(data)))
+        if target.name in ("sw.js", "manifest.webmanifest"):
+            self.send_header("Cache-Control", "no-cache")
+        if target.name == "sw.js":
+            self.send_header("Service-Worker-Allowed", "/")
         self.end_headers()
         self.wfile.write(data)
 
@@ -1211,6 +1476,9 @@ class AppHandler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
         market = self._market_from_qs(qs)
 
+        if not self._check_auth(path):
+            return
+
         if path == "/api/health":
             self._send_json(200, {
                 "ok": True,
@@ -1219,7 +1487,42 @@ class AppHandler(BaseHTTPRequestHandler):
                 "nasdaq_ohlc": str(get_ohlc_dir("NASDAQ")),
                 "usdinr_rate": get_usdinr_rate(),
                 "db": str(DB_PATH),
+                "pin_required": (not self._is_localhost()) and bool(get_sync_pin()),
             })
+            return
+
+        if path == "/api/news":
+            refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+            self._send_json(200, build_market_news(market, force=refresh))
+            return
+
+        if path.startswith("/api/news/stock/"):
+            sym = path[len("/api/news/stock/") :].strip("/")
+            refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+            self._send_json(200, news_fetcher.get_symbol_news(market, sym, force=refresh))
+            return
+
+        if path == "/api/sync/info":
+            ips = detect_lan_ips()
+            port = int(os.environ.get("PORT", "8787"))
+            host = os.environ.get("HOST", "127.0.0.1")
+            lan_ip = ips["lan_ip"]
+            ts_ip = ips["tailscale_ip"]
+            self._send_json(200, {
+                "ok": True,
+                "port": port,
+                "host": host,
+                "is_lan_mode": host == "0.0.0.0",
+                "lan_ip": lan_ip,
+                "lan_url": f"http://{lan_ip}:{port}" if lan_ip else None,
+                "tailscale_ip": ts_ip,
+                "tailscale_url": f"http://{ts_ip}:{port}" if ts_ip else None,
+                "sync_pin": get_sync_pin(),
+            })
+            return
+
+        if path == "/api/sync/bundle":
+            self._send_json(200, build_sync_bundle(include_news=True))
             return
 
         if path == "/api/overview":
@@ -1264,6 +1567,8 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+        if not self._check_auth(path):
+            return
         qs = parse_qs(parsed.query)
         try:
             body = self._read_json()
@@ -1271,6 +1576,14 @@ class AppHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
             return
         market = norm_market(body.get("market") or (qs.get("market") or ["NSE"])[0])
+
+        if path == "/api/sync/push":
+            ops = body.get("ops") or []
+            if not isinstance(ops, list):
+                self._send_json(400, {"ok": False, "error": "'ops' must be a list"})
+                return
+            self._send_json(200, apply_sync_ops(ops))
+            return
 
         if path == "/api/scan":
             refresh_info = refresh_ohlc_data(market) if body.get("refresh") else None
@@ -1324,6 +1637,8 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+        if not self._check_auth(path):
+            return
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "trades" and parts[2].isdigit():
             try:
@@ -1339,7 +1654,18 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+        if not self._check_auth(path):
+            return
         qs = parse_qs(parsed.query)
+        if path == "/api/sync/pin":
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                return
+            pin = set_sync_pin(str(body.get("sync_pin") or body.get("pin") or ""))
+            self._send_json(200, {"ok": True, "sync_pin": pin})
+            return
         if path == "/api/settings":
             try:
                 body = self._read_json()
@@ -1355,6 +1681,8 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+        if not self._check_auth(path):
+            return
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "trades" and parts[2].isdigit():
             code, payload = delete_trade(int(parts[2]))
@@ -1373,10 +1701,25 @@ def main() -> None:
                 f"(idx={res.get('index_updated')}, vix={res.get('vix_updated')}, {res.get('elapsed_sec')}s)"
             )
         return
+    if "--print-lan-info" in sys.argv:
+        ips = detect_lan_ips()
+        port = int(os.environ.get("PORT", "8787"))
+        print(f"LAN URL:       http://{ips['lan_ip']}:{port}" if ips["lan_ip"] else "LAN URL:       (unavailable)")
+        if ips["tailscale_ip"]:
+            print(f"Tailscale URL: http://{ips['tailscale_ip']}:{port}")
+        print(f"Sync PIN:      {get_sync_pin()}")
+        return
     port = int(os.environ.get("PORT", "8787"))
     host = os.environ.get("HOST", "127.0.0.1")
     server = ThreadingHTTPServer((host, port), AppHandler)
     print(f"Dual-Market (NSE | NASDAQ) Scanner & Portfolio running at http://{host}:{port}")
+    if host == "0.0.0.0":
+        ips = detect_lan_ips()
+        if ips["lan_ip"]:
+            print(f"Phone LAN URL: http://{ips['lan_ip']}:{port}")
+        if ips["tailscale_ip"]:
+            print(f"Tailscale URL: http://{ips['tailscale_ip']}:{port}")
+        print(f"Sync PIN:      {get_sync_pin()}")
     print(f"NSE OHLC:    {get_ohlc_dir('NSE')}")
     print(f"NASDAQ OHLC: {get_ohlc_dir('NASDAQ')}")
     print(f"USD/INR FX:  {get_usdinr_rate()}")

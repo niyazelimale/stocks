@@ -18,6 +18,7 @@ Usage: ./run.sh [options]
 Options:
   (no args)                 Check calibration status, build UI if needed, start server & open browser
   --no-open                 Start server without auto-opening the browser
+  --lan                     Listen on 0.0.0.0 for Android phone sync (shows LAN/Tailscale URL & PIN)
   --port <N>                Override server port (default: 8787)
   --refresh                 Refresh NSE & NASDAQ OHLC data from Yahoo Finance before starting
   --calibrate [NSE|NASDAQ|ALL]
@@ -31,6 +32,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-open)
       NO_OPEN=1
+      shift
+      ;;
+    --lan)
+      HOST="0.0.0.0"
       shift
       ;;
     --port)
@@ -106,7 +111,15 @@ if command -v lsof >/dev/null 2>&1; then
   fi
 fi
 
-URL="http://${HOST}:${PORT}"
+URL="http://127.0.0.1:${PORT}"
+if [[ "$HOST" == "0.0.0.0" ]]; then
+  echo "LAN sync mode enabled (binding 0.0.0.0:${PORT}):"
+  PORT="$PORT" python3 app/server.py --print-lan-info
+  echo "For offline Android PWA (HTTPS): tailscale serve --bg ${PORT}"
+  if command -v tailscale >/dev/null 2>&1; then
+    tailscale status --self --json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); dns=(d.get('Self',{}).get('DNSName') or '').rstrip('.'); print(f'Tailscale HTTPS: https://{dns}') if dns else None" 2>/dev/null || true
+  fi
+fi
 echo "Starting server at ${URL} (press Ctrl+C to stop)"
 
 if [[ "$NO_OPEN" -eq 0 ]] && command -v open >/dev/null 2>&1; then

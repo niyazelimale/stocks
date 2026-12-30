@@ -318,3 +318,88 @@ export interface BacktestResponse {
   market_cap_buckets_f7: Array<Record<string, any>>;
   year_by_year_snt: Array<Record<string, any>>;
 }
+
+export interface NewsItem {
+  id: string;
+  category: "PORTFOLIO" | "SCANNER" | "MACRO" | "STOCK" | string;
+  symbol: string | null;
+  title: string;
+  publisher: string;
+  link: string;
+  published_ts: number;
+  published_at: string;
+}
+
+export interface MarketNewsResponse {
+  ok: boolean;
+  market: MarketId;
+  fetched_at: string;
+  counts: {
+    total: number;
+    portfolio: number;
+    scanner: number;
+    macro: number;
+  };
+  portfolio_symbols: string[];
+  scanner_symbols: string[];
+  items: NewsItem[];
+}
+
+export interface SymbolNewsResponse {
+  ok: boolean;
+  market: MarketId;
+  symbol: string;
+  fetched_at: string;
+  items: NewsItem[];
+}
+
+export interface SyncInfoResponse {
+  ok: boolean;
+  port: number;
+  host: string;
+  is_lan_mode: boolean;
+  lan_ip: string | null;
+  lan_url: string | null;
+  tailscale_ip: string | null;
+  tailscale_url: string | null;
+  sync_pin: string;
+}
+
+export interface SyncBundle {
+  ok: boolean;
+  synced_at: string;
+  global_summary: GlobalSummary;
+  markets: {
+    NSE: {
+      overview: OverviewResponse;
+      backtests: BacktestResponse;
+      news?: MarketNewsResponse;
+    };
+    NASDAQ: {
+      overview: OverviewResponse;
+      backtests: BacktestResponse;
+      news?: MarketNewsResponse;
+    };
+  };
+}
+
+export type SyncOpType =
+  | "CREATE_TRADE"
+  | "SELL_TRADE"
+  | "PATCH_TRADE"
+  | "DELETE_TRADE"
+  | "UPDATE_SETTINGS";
+
+export interface PendingSyncOp {
+  client_op_id: string;
+  type: SyncOpType;
+  market: MarketId;
+  payload: Record<string, any>;
+  queued_at: string;
+  summary: string;
+}
+
+export interface SyncConfig {
+  serverUrl: string;
+  pin: string;
+}

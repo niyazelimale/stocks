@@ -702,3 +702,155 @@ dialog h1 {
 .tab-btn .tab-pill {
   margin-inline-start: 0.4rem;
 }
+
+/* News Feed */
+.news-list {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.news-card {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.78rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.news-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.news-card-title {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+.news-card-title:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.news-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+/* Offline Banner & Sync Modal */
+.offline-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.65rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border));
+  border-inline-start: 4px solid var(--red);
+  background: color-mix(in srgb, var(--red) 10%, var(--surface));
+  font-size: 0.82rem;
+  margin-bottom: 0.75rem;
+}
+
+.sync-status-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+
+.sync-stat {
+  display: grid;
+  gap: 0.12rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.82rem;
+}
+
+.sync-info-box {
+  margin-top: 0.85rem;
+  padding: 0.7rem 0.8rem;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+}
+
+.sync-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin-top: 0.3rem;
+}
+
+/* Mobile & Safe-Area Polish (Android APK) */
+.app-shell {
+  padding-top: max(1rem, env(safe-area-inset-top));
+  padding-bottom: max(3rem, env(safe-area-inset-bottom));
+}
+
+@media (max-width: 720px) {
+  .app-shell {
+    padding-inline: 0.75rem;
+  }
+
+  .brand h1 {
+    font-size: 1.12rem;
+  }
+
+  .brand p {
+    font-size: 0.76rem;
+  }
+
+  .topbar-actions {
+    width: 100%;
+    gap: 0.4rem;
+  }
+
+  .tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-btn {
+    white-space: nowrap;
+    padding: 0.65rem 0.8rem;
+    font-size: 0.84rem;
+  }
+
+  .kpi-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .form-row-2 {
+    grid-template-columns: 1fr;
+  }
+
+  .btn,
+  input,
+  select {
+    min-height: 38px;
+  }
+
+  .chart-box {
+    height: 340px;
+  }
+}
