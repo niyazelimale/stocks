@@ -21,8 +21,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        run: |
+          git clone --depth 1 --branch main "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -54,10 +55,9 @@ jobs:
         run: npm --prefix app/web ci
 
       - name: Build static site for GitHub Pages
-        env:
-          VITE_BASE_PATH: "/${{ github.event.repository.name }}/"
-          VITE_STATIC_MODE: "1"
-        run: npm --prefix app/web run build
+        run: |
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          VITE_BASE_PATH="/${REPO_NAME}/" VITE_STATIC_MODE=1 npm --prefix app/web run build
 
       - name: Prepare Pages SPA fallback and disable Jekyll
         run: |
